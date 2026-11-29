@@ -135,20 +135,25 @@ A program that requires `"openssl"` itself links the OpenSSL that pkg-config
 finds as `libssl`, from the first folder on the compiler's library path that
 holds it. On macOS that is the OpenSSL Homebrew links into its prefix (openssl@4
 when libpq or another formula installed it; openssl@3 is keg-only). On Linux the
-program records libssl's soname (`libssl.so.3`), and the loader resolves it at
-run time from Homebrew's lib folder or the system's. To build against openssl@3,
-put it first for both pkg-config and the linker:
+program records libssl's soname (`libssl.so.3`), and the loader looks for it in
+the program's run path, then in the system's folders; openssl@3 is keg-only
+there too, so without a run path a program finds the system's OpenSSL 3. To build
+against openssl@3, put it first for pkg-config, the linker and (on Linux) the run
+path:
 
 ```bash
 brew install openssl@3
 PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig" \
 CRYSTAL_LIBRARY_PATH="$(brew --prefix openssl@3)/lib:$(crystal-alpha env CRYSTAL_LIBRARY_PATH)" \
+LD_RUN_PATH="$(brew --prefix openssl@3)/lib" \
   crystal-alpha build app.cr
 ```
 
-Setting `PKG_CONFIG_PATH` alone compiles against openssl@3's headers but links
-the libssl in Homebrew's prefix, because that folder comes first on the library
-path.
+Setting `PKG_CONFIG_PATH` alone selects openssl@3's bindings
+(`LibSSL::OPENSSL_VERSION` is the version pkg-config reports) but links the
+libssl in Homebrew's prefix, because that folder comes first on the library
+path. The bindings and the library then disagree, which can fail to link or
+misbehave at run time.
 
 ## Garbage collector
 
