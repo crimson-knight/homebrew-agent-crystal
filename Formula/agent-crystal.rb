@@ -358,5 +358,17 @@ class AgentCrystal < Formula
     system bin/"crystal-alpha", "build", "-Duse_gmp", "big_numbers.cr", "-o", "big_numbers_gmp"
     assert_equal expected_big_numbers, shell_output("./big_numbers_gmp")
     assert_match(/libgmp/, shell_output("#{library_listing} big_numbers_gmp"))
+
+    # Digest, OAuth2 and HTTP TLS run on Beryl, so a default build links no OpenSSL.
+    (testpath/"no_openssl.cr").write <<~CRYSTAL
+      require "http/server"
+      require "http/client"
+      require "digest/sha256"
+      require "oauth2"
+      puts "\#{Digest::SHA256.hexdigest("abc")[0, 16]} \#{HTTP::Client::TLSClientContext}"
+    CRYSTAL
+    system bin/"crystal-alpha", "build", "no_openssl.cr", "-o", "no_openssl"
+    assert_equal "ba7816bf8f01cfea Crystal::Beryl::TLS::Context::Client\n", shell_output("./no_openssl")
+    refute_match(/libssl|libcrypto/, shell_output("#{library_listing} no_openssl"))
   end
 end
