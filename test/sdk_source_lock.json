@@ -998,8 +998,8 @@
   "alpha": {
     "formula_sha256": "6f68b4ec1e089c1012439cf0a443a5cbc064f10fc3b1834d936ccb11b6171eb1",
     "source_version": "1.22.3-incremental-8",
-    "formula_revision": 0,
-    "installed_package_version": "1.22.3-incremental-8",
+    "formula_revision": 1,
+    "installed_package_version": "1.22.3-incremental-8_1",
     "source_commit": "a7c844b412c039460665d0d6e41ab57b162cf8c3",
     "source_archive_sha256": "00ec184aa828f702071226ccf033725a88184dc57e0861adc524dc62ef5d35d3",
     "stdlib_sha256": "92cde79b637def04e5db931ed33f27783fd7314b7b9dcce454979c4c6b6f6a19",

@@ -82,6 +82,13 @@ when this formula moves. In order:
    green on both platforms.
 3. Publish the bottles (`gh workflow run bottles.yml ...`, above) and wait for
    verify-bottles.yml to pass.
+   Both workflows run `scripts/check_keg_cpu_floor.rb` on each keg: every binary,
+   the post-install ECR seed included, must hold only instructions the oldest CPU
+   of its platform runs (core2 on x86_64, Armv8.0-A on arm64 Linux, the M1 core on
+   macOS), outside code that picks its instructions at run time, and on Linux the
+   compiler, the seed and a program it builds must run under qemu with that CPU.
+   A formula change that is not a version change and needs new bottles raises
+   `revision`.
 4. In a full clone of this tap with main pulled (the script refuses a shallow or
    stale one), move every downstream to the release. `gh` must be signed in with
    the `workflow` scope, because the pull requests edit workflows.

@@ -99,6 +99,14 @@ jobs:
       - name: Run formula tests
         run: brew test crimson-knight/agent-crystal/agent-crystal
 
+      # Every binary in the keg, the post-install ECR seed included, must run on the
+      # oldest CPU the bottle serves: a static scan at the core2 (x86_64), armv8.0
+      # (arm64 Linux) or apple-m1 (macOS) floor, and on Linux runs under qemu with a
+      # core2duo or cortex-a53 CPU. See scripts/check_keg_cpu_floor.rb.
+      - name: Check the keg runs on the oldest CPU
+        timeout-minutes: 30
+        run: ruby scripts/check_keg_cpu_floor.rb crimson-knight/agent-crystal/agent-crystal
+
       - name: Smoke test installer script
         id: ordinary_installer_round_trip
         run: |
