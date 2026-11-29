@@ -1,9 +1,9 @@
 class AgentCrystal < Formula
   desc "AgentC-enhanced Crystal compiler with incremental compilation and WASM support"
   homepage "https://github.com/crimson-knight/crystal/tree/incremental-compilation"
-  url "https://github.com/crimson-knight/crystal/archive/refs/tags/v1.22.3-incremental-6.tar.gz"
-  version "1.22.3-incremental-6"
-  sha256 "c8d091a1f3cd94d6d941b74caa5b7e60fd15e291eb55f0364a428ba2ac66d5f5"
+  url "https://github.com/crimson-knight/crystal/archive/refs/tags/v1.22.3-incremental-7.tar.gz"
+  version "1.22.3-incremental-7"
+  sha256 "4eb1868676d51dab6a50c51cbaf01fba7f5775053e1dbfb1e7efe615d7666eca"
   license "Apache-2.0"
 
   # Install `stable`: it is the tagged release tarball verified by the sha256 above.
@@ -16,14 +16,6 @@ class AgentCrystal < Formula
     regex(/^v?(\d+(?:\.\d+)+(?:-[A-Za-z0-9.-]+)?)$/i)
   end
 
-  bottle do
-    root_url "https://github.com/crimson-knight/homebrew-agent-crystal/releases/download/agent-crystal-1.22.3-incremental-6"
-    rebuild 1
-    sha256 cellar: :any, arm64_tahoe:  "00314938b7f35c7371bca635022af2bf638b6872c84d268b5b8c7b6543f88643"
-    sha256 cellar: :any, arm64_linux:  "90e078ae383b61a683f51e5099f9ea14867578ec779be351b25f0a17832df559"
-    sha256 cellar: :any, x86_64_linux: "98130ab3f0181824340dfcb5cd97ea15fc779d9c24853c213b3afcfe3ba1f3fa"
-  end
-
   depends_on "cmake" => :build
   # The test builds programs with -Duse_pcre2 -Duse_libyaml and -Duse_gmp to prove
   # each C library is one flag away. Programs need these only when they pass those flags.
@@ -31,8 +23,8 @@ class AgentCrystal < Formula
   depends_on "libyaml" => :test
   depends_on "pcre2" => :test
   depends_on "llvm@21"
-  # Every default Amber V2 app still links OpenSSL (stdlib Digest::SHA256 and the
-  # TLS listener), so the formula installs it.
+  # A default build links no OpenSSL: Digest, OAuth, OAuth2 and HTTP TLS run on Beryl.
+  # The formula installs openssl@3 for programs that require "openssl" themselves.
   depends_on "openssl@3"
   depends_on "pkgconf"
 

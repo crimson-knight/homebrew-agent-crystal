@@ -118,8 +118,9 @@ Programs link no C library for Regex, YAML, text encodings or compression: Mica
 runs them in Crystal. `require "big"` (BigInt, BigFloat, BigRational, BigDecimal)
 is pure Crystal too and needs nothing installed on 64-bit targets (32-bit
 targets, wasm32 among them, use GMP). The formula therefore installs only what
-the compiler and a default Amber V2 app need (llvm@21, openssl@3, pkgconf). Each
-C library is one flag away; install it before building with that flag:
+the compiler needs (llvm@21, pkgconf), plus openssl@3 for programs that require
+"openssl" themselves: Digest, OAuth, OAuth2 and HTTP TLS run on Beryl and link no
+OpenSSL. Each C library is one flag away; install it before building with that flag:
 
 | Build with | Install |
 |---|---|
