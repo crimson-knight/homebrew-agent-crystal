@@ -79,12 +79,14 @@ jobs:
         id: formula_source_install
         run: brew install --build-from-source crimson-knight/agent-crystal/agent-crystal
 
-      # The formula test builds with -Duse_pcre2 -Duse_libyaml and -Duse_gmp (its test
-      # dependencies), and the SDK checks build Grant programs that use BigDecimal
-      # (on Crystal::BigNum by default) and SQLite. The formula leaves these
-      # libraries to the programs that ask for them, so CI installs them here.
+      # The formula test builds with -Duse_pcre2 -Duse_libyaml and -Duse_gmp and
+      # links one program against openssl@3 (its test dependencies), and the SDK
+      # checks build Grant programs that use BigDecimal (on Crystal::BigNum by
+      # default) and SQLite, and one program that requires "openssl". The formula
+      # leaves these libraries to the programs that ask for them, so CI installs
+      # them here.
       - name: Install the libraries the tests build with
-        run: brew install pcre2 libyaml gmp sqlite
+        run: brew install pcre2 libyaml gmp openssl@3 sqlite
 
       - name: Smoke test commands
         run: |
@@ -122,7 +124,7 @@ jobs:
           import sys
 
           source = pathlib.Path("test/sdk_cpu_diagnostic.py").resolve()
-          expected = "f47d2873fa78dd2ef62c635e5f6ce62483bbedcb3088762a384873969c59b78c"
+          expected = "621f49ce3ce5ffe3058587945f8a47dfe86e67d737eec1ed7543aa641a22d9ec"
           if hashlib.sha256(source.read_bytes()).hexdigest() != expected:
               raise SystemExit("CPU diagnostic source SHA-256 mismatch")
           provider = pathlib.Path(sys.executable).resolve()
@@ -158,7 +160,7 @@ jobs:
               "--linux-reader", "test/linux_projection_identity.py",
               "--linux-reader-sha256", "aa8d0764cc36fc1be2136d8b6649dc2d44bdbc093e60ab8321e9a1649ff2a6eb",
               "--source-lock", "test/sdk_source_lock.json",
-              "--source-lock-sha256", "3aa9b8b5424941a5c3a1968db9be8dbbc92f4f668edea7551c3989eb21cd86c3",
+              "--source-lock-sha256", "25db7524ec89a85793feada8cb2a0e5213e73f6df4a8aa460ef9ad74749e4e7f",
               "--python-sha256", hashlib.sha256(provider.read_bytes()).hexdigest(),
               "--repository", str(pathlib.Path.cwd()),
               "--output", str(pathlib.Path(os.environ["RUNNER_TEMP"]) / "linux-native-projection")]
