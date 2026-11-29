@@ -194,8 +194,9 @@ class AgentCrystal < Formula
       OAuth2 run on Beryl, written in Crystal, and link no OpenSSL. A program that
       requires "openssl" itself links the OpenSSL that pkg-config finds as libssl:
       on macOS that is the one Homebrew links into #{HOMEBREW_PREFIX}/lib (openssl@4
-      when libpq or another formula installed it; openssl@3 is keg-only). To build
-      against openssl@3, put it first for both pkg-config and the linker:
+      when libpq or another formula installed it; openssl@3 is keg-only). On Linux
+      the program records libssl's soname, and the loader resolves it at run time.
+      To build against openssl@3, put it first for both pkg-config and the linker:
         brew install openssl@3
         PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig" \\
         CRYSTAL_LIBRARY_PATH="$(brew --prefix openssl@3)/lib:$(crystal-alpha env CRYSTAL_LIBRARY_PATH)" \\
@@ -379,10 +380,12 @@ class AgentCrystal < Formula
     refute_match(/libssl|libcrypto/, shell_output("#{library_listing} no_openssl"))
 
     # A program that requires "openssl" links the OpenSSL the caveats point it at:
-    # openssl@3's headers (LibSSL::OPENSSL_VERSION) and openssl@3's libssl.
+    # openssl@3's headers (LibSSL::OPENSSL_VERSION) and openssl@3's libssl. It makes
+    # a TLS context, so the linker keeps libssl as well as libcrypto.
     (testpath/"with_openssl.cr").write <<~CRYSTAL
       require "openssl"
-      puts "\#{LibSSL::OPENSSL_VERSION.split('.').first} \#{OpenSSL::Digest.new("SHA256").update("abc").final.hexstring[0, 16]}"
+      context = OpenSSL::SSL::Context::Client.new
+      puts "\#{LibSSL::OPENSSL_VERSION.split('.').first} \#{OpenSSL::Digest.new("SHA256").update("abc").final.hexstring[0, 16]} \#{context.class}"
     CRYSTAL
     openssl = Formula["openssl@3"]
     default_library_path = shell_output("#{bin}/crystal-alpha env CRYSTAL_LIBRARY_PATH").strip
@@ -390,7 +393,14 @@ class AgentCrystal < Formula
              CRYSTAL_LIBRARY_PATH: "#{openssl.opt_lib}:#{default_library_path}") do
       system bin/"crystal-alpha", "build", "with_openssl.cr", "-o", "with_openssl"
     end
-    assert_equal "3 ba7816bf8f01cfea\n", shell_output("./with_openssl")
-    assert_match(/libssl\.(3\.dylib|so\.3)/, shell_output("#{library_listing} with_openssl"))
+    assert_equal "3 ba7816bf8f01cfea OpenSSL::SSL::Context::Client\n", shell_output("./with_openssl")
+    # macOS records the library's full path; Linux records the soname, which the
+    # loader resolves at run time (Homebrew's lib folder first, then the system's).
+    linked_libraries = shell_output("#{library_listing} with_openssl")
+    if OS.mac?
+      assert_match %r{/opt/openssl@3/lib/libssl\.3\.dylib}, linked_libraries
+    else
+      assert_match(/libssl\.so\.3/, linked_libraries)
+    end
   end
 end
