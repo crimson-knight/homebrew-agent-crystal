@@ -1,9 +1,9 @@
 class AgentCrystal < Formula
   desc "AgentC-enhanced Crystal compiler with incremental compilation and WASM support"
   homepage "https://github.com/crimson-knight/crystal/tree/incremental-compilation"
-  url "https://github.com/crimson-knight/crystal/archive/refs/tags/v1.22.3-incremental-7.tar.gz"
-  version "1.22.3-incremental-7"
-  sha256 "4eb1868676d51dab6a50c51cbaf01fba7f5775053e1dbfb1e7efe615d7666eca"
+  url "https://github.com/crimson-knight/crystal/archive/refs/tags/v1.22.3-incremental-8.tar.gz"
+  version "1.22.3-incremental-8"
+  sha256 "00ec184aa828f702071226ccf033725a88184dc57e0861adc524dc62ef5d35d3"
   license "Apache-2.0"
 
   # Install `stable`: it is the tagged release tarball verified by the sha256 above.
@@ -16,24 +16,19 @@ class AgentCrystal < Formula
     regex(/^v?(\d+(?:\.\d+)+(?:-[A-Za-z0-9.-]+)?)$/i)
   end
 
-  bottle do
-    root_url "https://github.com/crimson-knight/homebrew-agent-crystal/releases/download/agent-crystal-1.22.3-incremental-7"
-    rebuild 1
-    sha256 cellar: :any, arm64_tahoe:  "595f5ac3583ce2ddbdc5ab1790af6df317757d8439cf4d7b8138e418a58fdf3b"
-    sha256 cellar: :any, arm64_linux:  "ab570034964bacbf0f0e6c1dad73830ebc6ce3a789c86066b5cd0c1fafc5a16d"
-    sha256 cellar: :any, x86_64_linux: "b0826a36101705ec07c3ddb3e03ffd0d017a5468cc3dc415010eb49cc4107d7f"
-  end
-
   depends_on "cmake" => :build
   # The test builds programs with -Duse_pcre2 -Duse_libyaml and -Duse_gmp to prove
-  # each C library is one flag away. Programs need these only when they pass those flags.
+  # each C library is one flag away, and one program that requires "openssl".
+  # Programs need these only when they pass those flags or require "openssl".
   depends_on "gmp" => :test
   depends_on "libyaml" => :test
+  # A default build links no OpenSSL: Digest, OAuth, OAuth2 and HTTP TLS run on Beryl.
+  # A program that requires "openssl" links the OpenSSL that pkg-config finds as
+  # libssl, from the first folder on the library path that holds it, so the
+  # formula installs none. The test pins openssl@3 the way the caveats show.
+  depends_on "openssl@3" => :test
   depends_on "pcre2" => :test
   depends_on "llvm@21"
-  # A default build links no OpenSSL: Digest, OAuth, OAuth2 and HTTP TLS run on Beryl.
-  # The formula installs openssl@3 for programs that require "openssl" themselves.
-  depends_on "openssl@3"
   depends_on "pkgconf"
 
   uses_from_macos "libffi"
@@ -193,6 +188,20 @@ class AgentCrystal < Formula
         -Devloop=libevent    brew install libevent
         -Duse_gmp            brew install gmp   (kept for this release only)
       When one is missing, the compiler's link error names the flag and the command.
+
+      TLS (HTTP::Client, HTTP::Server#bind_tls, WebSockets), Digest, OAuth and
+      OAuth2 run on Beryl, written in Crystal, and link no OpenSSL. A program that
+      requires "openssl" itself links the OpenSSL that pkg-config finds as libssl:
+      on macOS that is the one Homebrew links into #{HOMEBREW_PREFIX}/lib (openssl@4
+      when libpq or another formula installed it; openssl@3 is keg-only). On Linux
+      the program records libssl's soname, and the loader looks for it in the
+      program's run path, then in the system's folders. To build against openssl@3,
+      put it first for pkg-config, the linker and (on Linux) the run path:
+        brew install openssl@3
+        PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig" \\
+        CRYSTAL_LIBRARY_PATH="$(brew --prefix openssl@3)/lib:$(crystal-alpha env CRYSTAL_LIBRARY_PATH)" \\
+        LD_RUN_PATH="$(brew --prefix openssl@3)/lib" \\
+          crystal-alpha build app.cr
     EOS
   end
 
@@ -370,5 +379,31 @@ class AgentCrystal < Formula
     system bin/"crystal-alpha", "build", "no_openssl.cr", "-o", "no_openssl"
     assert_equal "ba7816bf8f01cfea Crystal::Beryl::TLS::Context::Client\n", shell_output("./no_openssl")
     refute_match(/libssl|libcrypto/, shell_output("#{library_listing} no_openssl"))
+
+    # A program that requires "openssl" links the OpenSSL the caveats point it at:
+    # openssl@3's bindings (LibSSL::OPENSSL_VERSION, the version pkg-config reports)
+    # and openssl@3's libssl, at run time too. It makes a TLS context, so the linker
+    # keeps libssl as well as libcrypto.
+    (testpath/"with_openssl.cr").write <<~CRYSTAL
+      require "openssl"
+      context = OpenSSL::SSL::Context::Client.new
+      puts "\#{LibSSL::OPENSSL_VERSION.split('.').first} \#{OpenSSL::Digest.new("SHA256").update("abc").final.hexstring[0, 16]} \#{context.class}"
+    CRYSTAL
+    openssl = Formula["openssl@3"]
+    default_library_path = shell_output("#{bin}/crystal-alpha env CRYSTAL_LIBRARY_PATH").strip
+    with_env(PKG_CONFIG_PATH:      (openssl.opt_lib/"pkgconfig").to_s,
+             CRYSTAL_LIBRARY_PATH: "#{openssl.opt_lib}:#{default_library_path}",
+             LD_RUN_PATH:          openssl.opt_lib.to_s) do
+      system bin/"crystal-alpha", "build", "with_openssl.cr", "-o", "with_openssl"
+    end
+    assert_equal "3 ba7816bf8f01cfea OpenSSL::SSL::Context::Client\n", shell_output("./with_openssl")
+    # macOS records the library's full path. Linux records the soname, and ldd shows
+    # where the loader finds it: under openssl@3, through the run path.
+    linked_libraries = shell_output("#{library_listing} with_openssl")
+    if OS.mac?
+      assert_match %r{/opt/openssl@3/lib/libssl\.3\.dylib}, linked_libraries
+    else
+      assert_match %r{libssl\.so\.3 => \S*openssl@3/\S*libssl\.so\.3}, linked_libraries
+    end
   end
 end
