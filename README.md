@@ -82,16 +82,36 @@ when this formula moves. In order:
    green on both platforms.
 3. Publish the bottles (`gh workflow run bottles.yml ...`, above) and wait for
    verify-bottles.yml to pass.
+   Both workflows run `scripts/check_keg_cpu_floor.rb` on each keg: every binary,
+   the post-install ECR seed included, must hold only instructions the oldest CPU
+   of its platform runs (core2 on x86_64, Armv8.0-A on arm64 Linux, the M1 core on
+   macOS), outside code that picks its instructions at run time, and on Linux the
+   compiler, the seed and a program it builds must run under qemu with that CPU.
+   A formula change that is not a version change and needs new bottles raises
+   `revision`.
+   `.github/workflows/cpu-floor-gate.yml` tests the gate itself on every pull
+   request. `scripts/check_bottle_cpu_baseline.rb` is the same gate for a downstream
+   formula built with the compiler, as homebrew-amber_cli runs it on its bottles; the
+   gate scripts here match that tap's, plus the core2 floor.
    Then run the Amber vision gate against those bottles:
-   `gh workflow run vision-gate.yml -R amberframework/amber_cli -f compiler_version=<version> -f tap_commit=<40-hex commit of this tap that carries the bottle block>`.
-   On macOS arm64, ARM64 Linux and x86-64 Linux it installs this formula from
-   that commit, builds every app the released Amber CLI generates (sqlite, pg and
-   mysql, each with and without `--tls`, with a scaffold and a mailer) with
-   `--release --no-debug` only, and requires each app to link only the OS layer,
-   carry nothing from PCRE2, libyaml, zlib, libiconv, GMP, OpenSSL or libsqlite3,
-   serve HTTPS and reach its database over TLS 1.3, and complete a Post round
-   trip. It checks crystal-alpha, amber and minecart the same way. Move no
-   downstream until all three `Vision gate <target>` jobs are green.
+   `gh workflow run vision-gate.yml -R amberframework/amber_cli -f compiler_version=<package version> -f tap_commit=<40-hex commit of this tap that carries the bottle block>`.
+   `<package version>` is the formula's version plus `_<revision>` when it has a
+   revision (for example `1.22.3-incremental-8_2`); the gate compares it with
+   `brew list --versions` exactly. On macOS arm64, ARM64 Linux and x86-64 Linux
+   the gate installs this formula from that commit and builds every app the Amber
+   CLI generates (sqlite, pg and mysql, each with and without `--tls`, with a
+   scaffold and a mailer) with `--release --no-debug` only. Each app must link
+   only the OS layer and carry nothing from PCRE2, libyaml, zlib, libiconv, GMP,
+   OpenSSL or libsqlite3, and must complete a Post round trip; `--tls` apps must
+   serve HTTPS over TLS 1.3 and refuse TLS 1.2, pg and mysql apps must hold every
+   database connection over TLS 1.3, and sqlite apps must pass `integrity_check`.
+   It also checks crystal-alpha, and the amber, amber-lsp and minecart binaries
+   from the workflow's default CLI release and Homebrew bottles (still built on
+   the previous compiler until steps 4 and 5). Move no downstream until all three
+   `Vision gate <target>` jobs are green. Once they are, commit the new
+   `compiler_version` and `tap_commit` as the defaults in amber_cli's
+   `.github/workflows/vision-gate.yml`, so release-triggered runs test this
+   compiler.
 4. In a full clone of this tap with main pulled (the script refuses a shallow or
    stale one), move every downstream to the release. `gh` must be signed in with
    the `workflow` scope, because the pull requests edit workflows.
@@ -105,7 +125,9 @@ when this formula moves. In order:
    `downstreams.json`. It moves each pin to the new tap bottles commit, compiler
    commit and sha256s. It also raises the revision of each formula that builds
    with the compiler (amber_cli, minecart, engram), so Homebrew rebuilds it and
-   its users upgrade to it. Review and merge each pull request like any other.
+   its users upgrade to it. A new `revision` of the same compiler version counts
+   as a new release here: a formula is current only when its comment names the
+   package version (`1.22.3-incremental-8_2`) and the bottles commit. Review and merge each pull request like any other.
 5. Once those pull requests merge, publish the rebuilt bottles in each tap with
    `ruby scripts/sync_downstreams.rb bottles`, and wait for each tap's
    verify-bottles.yml to pass.
@@ -140,6 +162,16 @@ building with that flag:
 | `-Duse_gmp` (GMP for big numbers; kept for this release only) | `brew install gmp` |
 
 When one is missing, the compiler's link error names the flag and the command.
+
+On Linux, programs carry no run path (RPATH or RUNPATH): they load libc, libm and
+libgcc_s from the system's folders, through the system's loader. A program that
+links a Homebrew C library (one of the flags above, `require "openssl"`, or a shard
+that links one) gives itself Homebrew's library folder as its run path, for
+`build`, `run` and `spec` alike, so it finds that library when it runs:
+
+```bash
+LD_RUN_PATH="$(brew --prefix)/lib" crystal-alpha build -Duse_pcre2 app.cr
+```
 
 A program that requires `"openssl"` itself links the OpenSSL that pkg-config
 finds as `libssl`, from the first folder on the compiler's library path that

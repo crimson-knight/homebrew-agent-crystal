@@ -76,7 +76,13 @@ formula provenance and result acceptance independently.
 `passed: true` applies to this readiness scope. The result explicitly retains false
 values for full native-provider, frozen-dependency and customer-device acceptance.
 
-The SDK product preserves an admitted Homebrew wrapper's static Linux `LD_RUN_PATH`
+Linux kegs before 1.22.3-incremental-8 revision 2 export a static `LD_RUN_PATH` in the
+wrapper; from that revision on, the Linux wrapper is the Darwin template and programs carry
+no Homebrew run path (crimson-knight/homebrew-agent-crystal#43). The OpenSSL consumer, which
+opts into Homebrew's OpenSSL, names the runtime roster in `LD_RUN_PATH` for its build: the
+same folders the earlier wrappers gave every program, so it links and loads as it did before.
+
+On kegs before revision 2, the SDK product preserves an admitted Homebrew wrapper's static Linux `LD_RUN_PATH`
 when its bootstrap intentionally delegates to the hash-admitted compiler backend.
 The prepared allocation-counter `CRYSTAL_PATH` overlay stays authoritative. The
 SDK helper verifies the complete supported static shell form and wrapper/backend
@@ -172,7 +178,7 @@ Native metadata discovery classifies each identified candidate by its retained r
 
 ## Revision2 Linux runtime-library manifest proposal
 
-The formula serializes every existing declared recursive runtime dependency opt/lib directory and the Homebrew prefix/lib directory in sorted, unique order. Each Linux alias reads that same installed manifest at installation and embeds its exact static LD_RUN_PATH roster. The SDK independently resolves the installed Homebrew JSON dependency graph, including Linux uses_from_macos dependencies and selected optional/recommended dependencies while excluding build/test-only edges. Every selected dependency binds its installed version, opt alias, contained physical library target, receipt and formula hashes. The emitted manifest must equal that derived path roster byte for byte. The freshly queried Alpha root version must match the actual installed package prefix.
+The formula serializes every existing declared recursive runtime dependency opt/lib directory and the Homebrew prefix/lib directory in sorted, unique order. The manifest is recorded and verified on every Linux keg. Kegs before 1.22.3-incremental-8_2 embed its exact static LD_RUN_PATH roster in each Linux alias; from that revision on, the aliases embed no LD_RUN_PATH. The SDK independently resolves the installed Homebrew JSON dependency graph, including Linux uses_from_macos dependencies and selected optional/recommended dependencies while excluding build/test-only edges. Every selected dependency binds its installed version, opt alias, contained physical library target, receipt and formula hashes. The emitted manifest must equal that derived path roster byte for byte. The freshly queried Alpha root version must match the actual installed package prefix.
 
 Qualified revision2 Linux wrappers require that runtime identity. The source-compatible legacy syntax matcher remains available for retained unrevisioned wrapper controls; every actual revision2 entrypoint passes the independently derived identity. All three ordinary public aliases bind their lexical target, physical resolution and wrapper bytes. Package, manifest, dependency library/alias and wrapper identities are revalidated on success and failure, with finalization errors retained alongside the original command error. CPU/native diagnostics reuse the same admitted driver helper and retain their separate installation/native acceptance boundaries.
 

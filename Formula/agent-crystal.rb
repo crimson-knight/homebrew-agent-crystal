@@ -5,6 +5,7 @@ class AgentCrystal < Formula
   version "1.22.3-incremental-8"
   sha256 "00ec184aa828f702071226ccf033725a88184dc57e0861adc524dc62ef5d35d3"
   license "Apache-2.0"
+  revision 2
 
   # Install `stable`: it is the tagged release tarball verified by the sha256 above.
   # `head` follows the moving tip of the incremental-compilation branch with no hash,
@@ -19,9 +20,9 @@ class AgentCrystal < Formula
   bottle do
     root_url "https://github.com/crimson-knight/homebrew-agent-crystal/releases/download/agent-crystal-1.22.3-incremental-8"
     rebuild 1
-    sha256 cellar: :any, arm64_tahoe:  "cd1c3871d90821f061483de826e8d2654642936d4938b90181094ee8798f15fb"
-    sha256 cellar: :any, arm64_linux:  "ff2587aade39ee8bd8c4c51470706a49b4367a1d3b11ec09e693544f3da0040b"
-    sha256 cellar: :any, x86_64_linux: "22e37197a0a689088830c71e66cbef1f85a453f2de7f36ec57356d60be68f082"
+    sha256 cellar: :any, arm64_tahoe:  "d628c7fa7411288bfda74ebcf0334a5ca176a9a881e02dde3285a94ad8122222"
+    sha256 cellar: :any, arm64_linux:  "b1259853ce0e83e36a060dd72a78f151e6079f4884a1dc624a7886aa5bab8c37"
+    sha256 cellar: :any, x86_64_linux: "5130ffa29d413538ea0017a54c062040027fa8e343ae0fa1a550f74dd9f5ac00"
   end
 
   depends_on "cmake" => :build
@@ -114,7 +115,11 @@ class AgentCrystal < Formula
     ].join(":")
     config_path = "\\$$ORIGIN/#{stdlib_install_dir.relative_path_from(crystal_install_dir)}/src"
 
-    release_flags = ["release=true", "FLAGS=--no-debug"]
+    # Bottles pour on any CPU of their platform, so the compiler is built for the
+    # oldest one (see #baseline_cpu) instead of the CPU of the build machine.
+    compiler_flags = ["--no-debug"]
+    compiler_flags += ["--mcpu", baseline_cpu] if build.bottle?
+    release_flags = ["release=true", "FLAGS=#{compiler_flags.join(" ")}"]
     crystal_build_opts = release_flags + [
       "CRYSTAL_CONFIG_LIBRARY_PATH=#{config_library_path}",
       "CRYSTAL_CONFIG_PATH=#{config_path}",
@@ -140,6 +145,8 @@ class AgentCrystal < Formula
     rm stdlib_install_dir/"src/llvm/ext/llvm_ext.o"
     (lib/"crystal").mkpath
 
+    # The library folders of this keg's runtime dependencies on Linux, recorded for the
+    # SDK readiness check. The wrapper exports none of them.
     if OS.linux?
       list_of_library_paths = runtime_library_paths
       (pkgshare/"runtime_library_paths.txt").write(list_of_library_paths.join("\n") + "\n")
@@ -166,13 +173,17 @@ class AgentCrystal < Formula
   # instead of compiling it. It runs after install because the compiler only uses a
   # seed built by its final executable, which Homebrew relinks at the end of install.
   # The compiler cache for that one run lives in Homebrew's temporary folder and is
-  # removed afterward.
+  # removed afterward. crystal-alpha tunes what it builds to the CPU it runs on unless
+  # --mcpu names one, and that CPU name can claim features a virtual machine hides,
+  # so CRYSTAL_OPTS builds the seed, and the script that writes it, for LLVM's generic
+  # CPU of the architecture: the x86-64 baseline, or Armv8.0-A on arm64.
   post_install_steps do
     remove "agent-crystal-seed-cache", base: :temp, recursive: true
     run "crystal-alpha", base:           :bin,
                          args:           ["run", "{{libexec}}/seed_macro_run.cr", "--",
                                           "{{bin}}/crystal-alpha", "{{pkgshare}}/src"],
-                         env:            { "CRYSTAL_CACHE_DIR" => "{{temp}}/agent-crystal-seed-cache" },
+                         env:            { "CRYSTAL_CACHE_DIR" => "{{temp}}/agent-crystal-seed-cache",
+                                           "CRYSTAL_OPTS"      => "--mcpu generic" },
                          writable_paths: ["{{pkgshare}}", "{{temp}}/agent-crystal-seed-cache"]
     remove "agent-crystal-seed-cache", base: :temp, recursive: true
   end
@@ -196,6 +207,10 @@ class AgentCrystal < Formula
         -Devloop=libevent    brew install libevent
         -Duse_gmp            brew install gmp   (kept for this release only)
       When one is missing, the compiler's link error names the flag and the command.
+      On Linux, programs carry no run path. A program that links a Homebrew C library
+      (one of these flags, require "openssl", or a shard that links one) finds it at
+      run time through the run path you give it, for build, run and spec alike:
+        LD_RUN_PATH="#{HOMEBREW_PREFIX}/lib" crystal-alpha build -Duse_pcre2 app.cr
 
       TLS (HTTP::Client, HTTP::Server#bind_tls, WebSockets), Digest, OAuth and
       OAuth2 run on Beryl, written in Crystal, and link no OpenSSL. A program that
@@ -281,15 +296,20 @@ class AgentCrystal < Formula
     (list_of_library_paths + [(HOMEBREW_PREFIX/"lib").to_s]).uniq.sort
   end
 
-  def install_wrapper(command_name)
-    wrapper_env = {}
-    wrapper_env["CRYSTAL_PATH"] = "lib:#{pkgshare}/src"
-    if OS.linux?
-      list_of_library_paths = (pkgshare/"runtime_library_paths.txt").read.lines(chomp: true)
-      wrapper_env["LD_RUN_PATH"] = "${LD_RUN_PATH:+${LD_RUN_PATH}:}#{list_of_library_paths.join(":")}"
-    end
+  # The oldest CPU each bottle serves, as an LLVM CPU name: the M1 core on macOS,
+  # Armv8.0-A on arm64 Linux, and the x86-64 baseline on x86_64 Linux, below
+  # Homebrew's own core2 floor for x86_64 bottles.
+  def baseline_cpu
+    return "apple-m1" if OS.mac?
 
-    (bin/command_name).write_env_script(libexec/"agent-crystal-bin", wrapper_env)
+    Hardware::CPU.arm? ? "generic" : "x86-64"
+  end
+
+  # Every platform gets the same wrapper. On Linux it exports no LD_RUN_PATH, so the
+  # linker writes no RUNPATH into the programs it builds: a deployed program never
+  # searches Homebrew's folders before the system's.
+  def install_wrapper(command_name)
+    (bin/command_name).write_env_script(libexec/"agent-crystal-bin", { "CRYSTAL_PATH" => "lib:#{pkgshare}/src" })
   end
 
   def install_completion(shell, source, command_name)
@@ -318,6 +338,10 @@ class AgentCrystal < Formula
   end
 
   test do
+    # `brew test` exports LD_RUN_PATH with Homebrew's library folders on Linux. Clear it,
+    # so each program below carries only the run path the wrapper and the test give it.
+    ENV.delete("LD_RUN_PATH")
+
     assert_match "Crystal", shell_output("#{bin}/acrystal --version")
     assert_match "Crystal", shell_output("#{bin}/agent-crystal --version")
     assert_match "Crystal", shell_output("#{bin}/crystal-alpha --version")
@@ -340,10 +364,26 @@ class AgentCrystal < Formula
     refute_match(/libgc\b/, list_of_shared_libraries)
     assert_equal "heap block size: #{gc_heap_block_size}\n", shell_output("./gc_block_size")
 
+    # On Linux a default program carries no run path and uses the system's loader, so
+    # it loads its libraries from the system's folders only, never from Homebrew's.
+    assert_system_loader_only = lambda do |program|
+      next unless OS.linux?
+
+      dynamic_section_and_headers = shell_output("readelf -W -d -l #{program}")
+      refute_match(/\((?:RPATH|RUNPATH)\)/, dynamic_section_and_headers)
+      assert_match %r{\[Requesting program interpreter: /lib(?:64)?/ld-linux-[\w-]+\.so\.\d+\]},
+                   dynamic_section_and_headers
+    end
+    assert_system_loader_only.call("gc_block_size")
+
     # The compiler's own collector starts its heap with 64 blocks.
     compiler_first_heap_kib = compiler_gc_heap_block_size * 64 / 1024
     assert_match "Grow heap to #{compiler_first_heap_kib} KiB",
                  shell_output("GC_PRINT_STATS=1 #{bin}/crystal-alpha --version 2>&1")
+
+    # Each program below that links a Homebrew C library gives itself Homebrew's
+    # library folder as its run path on Linux, the way the caveats show.
+    opt_in_run_path = (HOMEBREW_PREFIX/"lib").to_s if OS.linux?
 
     # Regex and YAML run on the Mica engines by default, so a program links
     # neither PCRE2 nor libyaml. Each C library is one flag away.
@@ -356,7 +396,10 @@ class AgentCrystal < Formula
     system bin/"crystal-alpha", "build", "engines.cr", "-o", "engines_default"
     assert_equal "Regex::MicaEngine 1,22 3000\n", shell_output("./engines_default")
     refute_match(/libpcre|libyaml/, shell_output("#{library_listing} engines_default"))
-    system bin/"crystal-alpha", "build", "-Duse_pcre2", "-Duse_libyaml", "engines.cr", "-o", "engines_c"
+    assert_system_loader_only.call("engines_default")
+    with_env(LD_RUN_PATH: opt_in_run_path) do
+      system bin/"crystal-alpha", "build", "-Duse_pcre2", "-Duse_libyaml", "engines.cr", "-o", "engines_c"
+    end
     assert_equal "Regex::PCRE2 1,22 3000\n", shell_output("./engines_c")
     list_of_c_libraries = shell_output("#{library_listing} engines_c")
     assert_match(/libpcre2-8/, list_of_c_libraries)
@@ -372,7 +415,10 @@ class AgentCrystal < Formula
     system bin/"crystal-alpha", "build", "big_numbers.cr", "-o", "big_numbers_default"
     assert_equal expected_big_numbers, shell_output("./big_numbers_default")
     refute_match(/libgmp/, shell_output("#{library_listing} big_numbers_default"))
-    system bin/"crystal-alpha", "build", "-Duse_gmp", "big_numbers.cr", "-o", "big_numbers_gmp"
+    assert_system_loader_only.call("big_numbers_default")
+    with_env(LD_RUN_PATH: opt_in_run_path) do
+      system bin/"crystal-alpha", "build", "-Duse_gmp", "big_numbers.cr", "-o", "big_numbers_gmp"
+    end
     assert_equal expected_big_numbers, shell_output("./big_numbers_gmp")
     assert_match(/libgmp/, shell_output("#{library_listing} big_numbers_gmp"))
 
@@ -387,6 +433,7 @@ class AgentCrystal < Formula
     system bin/"crystal-alpha", "build", "no_openssl.cr", "-o", "no_openssl"
     assert_equal "ba7816bf8f01cfea Crystal::Beryl::TLS::Context::Client\n", shell_output("./no_openssl")
     refute_match(/libssl|libcrypto/, shell_output("#{library_listing} no_openssl"))
+    assert_system_loader_only.call("no_openssl")
 
     # A program that requires "openssl" links the OpenSSL the caveats point it at:
     # openssl@3's bindings (LibSSL::OPENSSL_VERSION, the version pkg-config reports)

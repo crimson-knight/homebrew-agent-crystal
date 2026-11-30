@@ -2,7 +2,9 @@
 # Each bottle must match the sha256 its JSON records; a mismatch stops the publish.
 # Writes, inside <bottles-dir>:
 #   upload/<filename>   each bottle under the name Homebrew downloads it by
-#   release_tag.txt     agent-crystal-<version>
+#   release_tag.txt     agent-crystal-<version>: one release per version, so the
+#                       bottles of a revision (agent-crystal-<version>_<n> files) join
+#                       the release the root_url in bottles.yml already names
 #   bottle_tags.txt     the bottle tags, comma separated
 #   release_notes.md    one row per bottle with its sha256
 # usage: ruby scripts/prepare_bottle_assets.rb <bottles-dir>
@@ -21,7 +23,7 @@ list_of_versions = []
 list_of_rows = []
 list_of_json_paths.each do |json_path|
   JSON.parse(File.read(json_path)).each_value do |entry|
-    list_of_versions << entry.fetch("formula").fetch("pkg_version")
+    list_of_versions << entry.fetch("formula").fetch("pkg_version").sub(/_\d+\z/, "")
     entry.fetch("bottle").fetch("tags").each do |tag, bottle|
       local_path = File.join(bottles_dir, bottle.fetch("local_filename"))
       actual_sha256 = Digest::SHA256.file(local_path).hexdigest

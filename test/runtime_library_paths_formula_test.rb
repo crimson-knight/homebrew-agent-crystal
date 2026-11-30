@@ -79,27 +79,25 @@ class RuntimeLibraryFormulaTest < Minitest::Test
     assert_equal({read_from_tab: false, undeclared: false}, @formula.observed_dependency_options)
   end
 
-  def test_each_linux_alias_uses_the_same_serialized_static_manifest
-    paths = [(@root / "lib").to_s, (@root / "opt/openssl@3/lib").to_s, (@root / "opt/openssl@4/lib").to_s].sort
+  def test_each_linux_alias_sets_only_the_standard_library_path_and_no_run_path
+    paths = [(@root / "lib").to_s, (@root / "opt/openssl@3/lib").to_s].sort
     (@formula.pkgshare / "runtime_library_paths.txt").write(paths.join("\n") + "\n")
     %w[acrystal agent-crystal crystal-alpha].each { |name| @formula.install_wrapper(name) }
     assert_equal 3, $observed_wrappers.length
     $observed_wrappers.each_value do |row|
       assert_equal((@formula.libexec / "agent-crystal-bin").to_s, row[:target])
-      assert_equal("${LD_RUN_PATH:+${LD_RUN_PATH}:}" + paths.join(":"), row[:environment]["LD_RUN_PATH"])
-      assert_equal "lib:#{@formula.pkgshare}/src", row[:environment]["CRYSTAL_PATH"]
+      assert_equal({"CRYSTAL_PATH" => "lib:#{@formula.pkgshare}/src"}, row[:environment])
     end
   end
 
-  def test_darwin_alias_uses_the_original_environment_template
+  def test_linux_and_darwin_aliases_use_the_same_environment
+    @formula.install_wrapper("crystal-alpha")
+    linux_environment = $observed_wrappers.values.first[:environment]
+    $observed_wrappers = {}
     OS.linux = false
     @formula.install_wrapper("crystal-alpha")
-    assert_equal({"CRYSTAL_PATH" => "lib:#{@formula.pkgshare}/src"}, $observed_wrappers.values.first[:environment])
-  end
-
-  def test_missing_linux_manifest_refuses_wrapper_creation
-    assert_raises(Errno::ENOENT) { @formula.install_wrapper("crystal-alpha") }
-    assert_empty $observed_wrappers
+    assert_equal linux_environment, $observed_wrappers.values.first[:environment]
+    refute linux_environment.key?("LD_RUN_PATH")
   end
 end
 

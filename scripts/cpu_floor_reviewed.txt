@@ -1,0 +1,24 @@
+# Reviewed exceptions to check_cpu_floor.rb's call-site proof (rule 1), read with
+# --reviewed. Each line is
+#
+#   init-flag     SYMBOL SETS FLAG -- reason
+#   known-defect  SYMBOL SETS -- reason
+#
+# SYMBOL is matched from the start of the function's symbol, after the leading `*` and an
+# optional vendoring prefix (Crystal::, Grant::, AssetPipeline::, Shards::), so it covers
+# each vendored copy and nothing whose name merely contains it. SETS lists the instruction
+# sets the exception may pass; an unproven instruction of any other set still fails. Each
+# exception the gate uses is printed on every run.
+#
+#   init-flag     every direct call site must sit behind a branch on a byte that is
+#                 stored exactly once in the binary, by the initializer of the constant
+#                 FLAG (~FLAG:const_init) or by __crystal_main, and that initializer must
+#                 test the CPUID bits every class in SETS needs. For a processor flag
+#                 computed through data the analysis cannot follow.
+#   known-defect  the function's unproven instructions in SETS pass, reported as a known
+#                 defect, until the source is fixed. Remove the line once it is.
+init-flag Grant::SQLiteEngine::Varint::decode_long_with_bit_extract< BMI1,BMI2,LZCNT,MOVBE Grant::SQLiteEngine::ProcessorKernels::X86_64_V3 -- @[TargetFeature("+bmi,+bmi2,+lzcnt,+movbe")]; its callers test ProcessorKernels::X86_64_V3, which Grant builds from the FEATURES strings CPUID fills (src/grant/sqlite_engine/processor_kernels.cr)
+# Tracked in amberframework/beryl#54 and crimson-knight/crystal#127. At the core2 floor SSSE3
+# passes anyway; SSE4.1 pinsrd remains, so a CPU without SSE4.1 (a Core 2 before Penryn)
+# could stop in ChaCha20-Poly1305 TLS until the source is fixed.
+known-defect Beryl::Crypto::V1::ChaCha20WithVectorInstructions::xor_groups_of< SSSE3,SSE4.1 -- the SSE path runs pshufb and pinsrd behind HAS_VECTOR_INSTRUCTIONS, which is true on every x86_64 CPU (crimson-knight/crystal#127)

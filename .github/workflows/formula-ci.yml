@@ -55,7 +55,7 @@ jobs:
           provider = pathlib.Path(sys.executable).resolve()
           sys.argv = [str(source),
               "--driver", "test/sdk_install_qualification.py",
-              "--driver-sha256", "5edada502a1d2d32173bc581a8d2259b6957a39c85052a0f3c443c89467d1a85",
+              "--driver-sha256", "ba6ff78758c74ae59d33f284573f3fb9f4c77141549e611ca1e1b5f1cf832126",
               "--source-sha256", expected_source,
               "--python-sha256", hashlib.sha256(provider.read_bytes()).hexdigest(),
               "--python-version", platform.python_version(),
@@ -75,9 +75,15 @@ jobs:
       - name: Audit formula
         run: brew audit --strict --online crimson-knight/agent-crystal/agent-crystal
 
+      # --build-bottle builds from source the way bottles.yml does (build.bottle?, so the
+      # compiler gets the baseline --mcpu and Homebrew compiles C for its bottle floor),
+      # which the CPU floor check below needs; it leaves out the post-install step, so
+      # that runs next.
       - name: Install formula
         id: formula_source_install
-        run: brew install --build-from-source crimson-knight/agent-crystal/agent-crystal
+        run: |
+          brew install --build-bottle crimson-knight/agent-crystal/agent-crystal
+          brew postinstall crimson-knight/agent-crystal/agent-crystal
 
       # The formula test builds with -Duse_pcre2 -Duse_libyaml and -Duse_gmp and
       # links one program against openssl@3 (its test dependencies), and the SDK
@@ -98,6 +104,14 @@ jobs:
 
       - name: Run formula tests
         run: brew test crimson-knight/agent-crystal/agent-crystal
+
+      # Every binary in the keg, the post-install ECR seed included, must run on the
+      # oldest CPU the bottle serves: a static scan at the core2 (x86_64), armv8.0
+      # (arm64 Linux) or apple-m1 (macOS) floor, and on Linux runs under qemu with a
+      # core2duo or cortex-a53 CPU. See scripts/check_keg_cpu_floor.rb.
+      - name: Check the keg runs on the oldest CPU
+        timeout-minutes: 30
+        run: ruby scripts/check_keg_cpu_floor.rb crimson-knight/agent-crystal/agent-crystal
 
       - name: Smoke test installer script
         id: ordinary_installer_round_trip
@@ -124,7 +138,7 @@ jobs:
           import sys
 
           source = pathlib.Path("test/sdk_cpu_diagnostic.py").resolve()
-          expected = "16e743bf0cf6395725b037ed7494570eae16eec2a12d186b25c5c45a0f2f7226"
+          expected = "26021d95a2feff33b9dc19789d76f8ecfb4fc3e5487128c77d7d97b3a73c2257"
           if hashlib.sha256(source.read_bytes()).hexdigest() != expected:
               raise SystemExit("CPU diagnostic source SHA-256 mismatch")
           provider = pathlib.Path(sys.executable).resolve()
@@ -156,11 +170,11 @@ jobs:
           sys.argv = [str(source),
               "--source-sha256", expected,
               "--driver", "test/sdk_install_qualification.py",
-              "--driver-sha256", "5edada502a1d2d32173bc581a8d2259b6957a39c85052a0f3c443c89467d1a85",
+              "--driver-sha256", "ba6ff78758c74ae59d33f284573f3fb9f4c77141549e611ca1e1b5f1cf832126",
               "--linux-reader", "test/linux_projection_identity.py",
               "--linux-reader-sha256", "aa8d0764cc36fc1be2136d8b6649dc2d44bdbc093e60ab8321e9a1649ff2a6eb",
               "--source-lock", "test/sdk_source_lock.json",
-              "--source-lock-sha256", "0c2692fe39a9b00bf20b186ee1964f08a74d1d31c1723c7dc9dd7fd20a93c7f9",
+              "--source-lock-sha256", "2890cf043b12930c66ed3a77bcd01eafbfd5e54ba935bff4e08e9badba21ff4c",
               "--python-sha256", hashlib.sha256(provider.read_bytes()).hexdigest(),
               "--repository", str(pathlib.Path.cwd()),
               "--output", str(pathlib.Path(os.environ["RUNNER_TEMP"]) / "linux-native-projection")]

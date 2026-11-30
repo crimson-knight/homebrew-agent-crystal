@@ -164,6 +164,19 @@ class CompilerWrapperTest(unittest.TestCase):
             with self.subTest(changed=changed), self.assertRaises(SDK.QualificationError):
                 SDK.verify_wrapper(changed, compiler, stdlib, prefix, "Linux")
 
+    def test_linux_keg_from_revision2_of_incremental8_requires_the_darwin_template(self):
+        prefix = pathlib.Path("/home/linuxbrew/.linuxbrew")
+        install = prefix / "Cellar/agent-crystal/1.22.3-incremental-8_2"
+        compiler = install / "libexec/agent-crystal-bin"
+        stdlib = install / "share/agent-crystal/src"
+        runtime_identity = {"library_paths": [str(prefix / "lib")]}
+        wrapper = '#!/bin/bash\nCRYSTAL_PATH="lib:' + str(stdlib) + '" exec "' + str(compiler) + '"  "$@"\n'
+        with mock.patch.object(SDK, "verify_runtime_dependency_identity"):
+            SDK.verify_wrapper(wrapper, compiler, stdlib, prefix, "Linux", runtime_identity)
+            with_run_path = wrapper.replace('" exec', '" LD_RUN_PATH="${LD_RUN_PATH:+${LD_RUN_PATH}:}' + str(prefix / "lib") + '" exec')
+            with self.assertRaises(SDK.QualificationError):
+                SDK.verify_wrapper(with_run_path, compiler, stdlib, prefix, "Linux", runtime_identity)
+
     def test_accepts_static_darwin_wrapper_with_spaces(self):
         prefix = pathlib.Path("/ordinary prefix with spaces")
         compiler = prefix / "Cellar/agent-crystal/1.22.3-incremental-4/libexec/agent-crystal-bin"
