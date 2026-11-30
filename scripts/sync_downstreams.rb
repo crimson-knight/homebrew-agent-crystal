@@ -201,8 +201,8 @@ module DownstreamSync
     list_of_rules
   end
 
-  # A keg folder (agent-crystal/<version>) or a bottle file name
-  # (agent-crystal-<version>.<tag>.bottle...) carries the package version, which has
+  # A keg folder (agent-crystal/<version>) or a bottle file name (the release asset
+  # agent-crystal-<version>.<tag>.bottle..., or Homebrew's local agent-crystal--<version>...) carries the package version, which has
   # the formula's revision. Once the version rules have moved a pin to the current
   # version, these give it the current revision (none for revision 0). The tap release tag
   # (agent-crystal-<version>/) names the version alone and is left as it is.
@@ -215,7 +215,7 @@ module DownstreamSync
     [
       TokenRule.new(pattern: %r{(?<=agent-crystal/)#{version}#{not_current}(?:_\d+)?(?!\d|\.\d)},
         new_token: package_version, label: "#{current_release.version} keg"),
-      TokenRule.new(pattern: /(?<=agent-crystal-)#{version}#{not_current}(?:_\d+)?(?=\.[a-z])/,
+      TokenRule.new(pattern: /(?<=agent-crystal-|agent-crystal--)#{version}#{not_current}(?:_\d+)?(?=\.[a-z])/,
         new_token: package_version, label: "#{current_release.version} bottle file"),
     ]
   end

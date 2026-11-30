@@ -12,8 +12,9 @@
 #      was built from. Floors: core2 on x86_64 Linux (Homebrew's x86_64 bottle floor,
 #      hardware.rb INTEL_64BIT_OLDEST_CPU = :core2), armv8.0 on arm64 Linux, apple-m1
 #      on macOS. Reviewed exceptions come from scripts/cpu_floor_reviewed.txt and are
-#      printed on every run. On x86_64 Linux the review defeat binary
-#      (test/cpu_floor/defeat_unguarded.s) is scanned the same way and must fail.
+#      printed on every run. On every platform a defeat object
+#      (test/cpu_floor/defeat_unguarded.s, or arm64/defeat_unguarded.s there) is
+#      scanned the same way and must fail.
 #   2. Run (Linux): under qemu user mode with the oldest CPU model of the architecture
 #      (x86_64: core2duo; arm64: cortex-a53, Armv8.0-A without LSE, RCPC, dotprod or
 #      SVE). Two controls run first, /bin/true and agent-crystal-bin --version; a
@@ -133,20 +134,26 @@ Dir.mktmpdir("keg-cpu-floor") do |directory|
   puts floor_output.gsub("#{keg}/", "")
   list_of_problems << "an instruction above the #{floor} floor sits outside dispatched code" unless status.success?
 
-  # A must-fail control with the same objdump and floor: the review defeat binary
-  # (test/cpu_floor/defeat_unguarded.s, unguarded AVX2 and BMI2 outside Beryl). Built
-  # where GNU as and ld are present, on x86_64 Linux.
-  if floor == "core2" && system("which as ld >/dev/null 2>&1")
-    defeat = File.join(directory, "defeat_unguarded")
-    source = File.join(SCRIPTS, "..", "test", "cpu_floor", "defeat_unguarded.s")
-    if system("as", "--64", "-o", "#{defeat}.o", source) && system("ld", "-e", "main", "-o", defeat, "#{defeat}.o")
-      _output, defeat_status = Open3.capture2e(RbConfig.ruby, File.join(SCRIPTS, "check_cpu_floor.rb"), "--floor", floor,
-        "--objdump", objdump, "--dispatched", File.join(SCRIPTS, "..", "test", "cpu_floor", "fixture_dispatched.txt"), defeat)
-      puts "static  must-fail control defeat_unguarded: exit #{defeat_status.exitstatus.inspect}"
-      list_of_problems << "the scan passed the defeat binary, so its pass above proves nothing" if defeat_status.success?
-    else
-      list_of_problems << "could not build the defeat binary"
-    end
+  # A must-fail control with the same objdump and floor on every platform: the review
+  # defeat binary as an object, assembled by the clang of the llvm formula
+  # agent-crystal depends on. x86_64: test/cpu_floor/defeat_unguarded.s (unguarded AVX2
+  # and BMI2 outside Beryl); arm64: arm64/defeat_unguarded.s (an LSE atomic and an I8MM
+  # multiply). A control that cannot be built or that passes fails the check.
+  clang = File.join(File.dirname(objdump), "clang")
+  defeat_source, defeat_target = if machine == "x86_64"
+                                   ["defeat_unguarded.s", ["--target=x86_64-linux-gnu"]]
+                                 else
+                                   ["arm64/defeat_unguarded.s", ["--target=aarch64-linux-gnu", "-march=armv8.6-a+i8mm"]]
+                                 end
+  defeat = File.join(directory, "defeat.o")
+  fixture_directory = File.join(SCRIPTS, "..", "test", "cpu_floor")
+  if system(clang, *defeat_target, "-c", File.join(fixture_directory, defeat_source), "-o", defeat)
+    _output, defeat_status = Open3.capture2e(RbConfig.ruby, File.join(SCRIPTS, "check_cpu_floor.rb"), "--floor", floor,
+      "--objdump", objdump, "--dispatched", File.join(fixture_directory, "fixture_dispatched.txt"), defeat)
+    puts "static  must-fail control #{defeat_source}: exit #{defeat_status.exitstatus.inspect}"
+    list_of_problems << "the scan passed #{defeat_source}, so its pass above proves nothing" if defeat_status.success?
+  else
+    list_of_problems << "#{clang} could not assemble the must-fail control #{defeat_source}"
   end
 
   unless is_macos
