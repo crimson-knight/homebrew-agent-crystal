@@ -13,7 +13,8 @@
 #      hardware.rb INTEL_64BIT_OLDEST_CPU = :core2), armv8.0 on arm64 Linux, apple-m1
 #      on macOS. Reviewed exceptions come from scripts/cpu_floor_reviewed.txt and are
 #      printed on every run. On every platform a defeat object
-#      (test/cpu_floor/defeat_unguarded*.s) is scanned the same way and must fail.
+#      (test/cpu_floor/defeat_unguarded.s, or arm64/defeat_unguarded.s there) is
+#      scanned the same way and must fail.
 #   2. Run (Linux): under qemu user mode with the oldest CPU model of the architecture
 #      (x86_64: core2duo; arm64: cortex-a53, Armv8.0-A without LSE, RCPC, dotprod or
 #      SVE). Two controls run first, /bin/true and agent-crystal-bin --version; a
@@ -136,13 +137,13 @@ Dir.mktmpdir("keg-cpu-floor") do |directory|
   # A must-fail control with the same objdump and floor on every platform: the review
   # defeat binary as an object, assembled by the clang of the llvm formula
   # agent-crystal depends on. x86_64: test/cpu_floor/defeat_unguarded.s (unguarded AVX2
-  # and BMI2 outside Beryl); arm64: defeat_unguarded_arm64.s (an LSE atomic and an I8MM
+  # and BMI2 outside Beryl); arm64: arm64/defeat_unguarded.s (an LSE atomic and an I8MM
   # multiply). A control that cannot be built or that passes fails the check.
   clang = File.join(File.dirname(objdump), "clang")
   defeat_source, defeat_target = if machine == "x86_64"
                                    ["defeat_unguarded.s", ["--target=x86_64-linux-gnu"]]
                                  else
-                                   ["defeat_unguarded_arm64.s", ["--target=aarch64-linux-gnu", "-march=armv8.6-a+i8mm"]]
+                                   ["arm64/defeat_unguarded.s", ["--target=aarch64-linux-gnu", "-march=armv8.6-a+i8mm"]]
                                  end
   defeat = File.join(directory, "defeat.o")
   fixture_directory = File.join(SCRIPTS, "..", "test", "cpu_floor")
