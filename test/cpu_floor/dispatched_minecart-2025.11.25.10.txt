@@ -1,0 +1,488 @@
+# list_dispatched_functions.rb output for minecart 2025.11.25.10 and agent-crystal 1.22.3-incremental-7's Beryl and BigNum, copied from Bottles run 46321511051 (job 141532624961). The test of main's bottles from before #28 uses it.
+Crystal::Beryl::Crypto::Compatibility::CipherBlockChainingWithProcessorInstructions :: *
+Crystal::Beryl::Crypto::Compatibility::CipherBlockChainingWithProcessorInstructions :: decrypt_pipelined
+Crystal::Beryl::Crypto::Compatibility::CipherBlockChainingWithProcessorInstructions :: encrypt_chained
+Crystal::Beryl::Crypto::Compatibility::CipherBlockChainingWithProcessorInstructions :: prepare
+Crystal::Beryl::Crypto::Compatibility::CipherBlockChainingWithProcessorInstructions :: prepare_decryption_round_keys
+Crystal::Beryl::Crypto::Compatibility::SecureHashAlgorithm1 # compress
+Crystal::Beryl::Crypto::DataIndependentTiming :: turn_on_unless_on
+Crystal::Beryl::Crypto::FieldArithmetic::Curve25519SolinasFieldWithAssembly::AArch64 :: add
+Crystal::Beryl::Crypto::FieldArithmetic::Curve25519SolinasFieldWithAssembly::AArch64 :: mul
+Crystal::Beryl::Crypto::FieldArithmetic::Curve25519SolinasFieldWithAssembly::AArch64 :: scmul_121666
+Crystal::Beryl::Crypto::FieldArithmetic::Curve25519SolinasFieldWithAssembly::AArch64 :: square
+Crystal::Beryl::Crypto::FieldArithmetic::Curve25519SolinasFieldWithAssembly::AArch64 :: sub
+Crystal::Beryl::Crypto::FieldArithmetic::Curve25519SolinasFieldWithAssembly::{{ module_name.id }} :: add
+Crystal::Beryl::Crypto::FieldArithmetic::Curve25519SolinasFieldWithAssembly::{{ module_name.id }} :: mul
+Crystal::Beryl::Crypto::FieldArithmetic::Curve25519SolinasFieldWithAssembly::{{ module_name.id }} :: scmul_121666
+Crystal::Beryl::Crypto::FieldArithmetic::Curve25519SolinasFieldWithAssembly::{{ module_name.id }} :: square
+Crystal::Beryl::Crypto::FieldArithmetic::Curve25519SolinasFieldWithAssembly::{{ module_name.id }} :: sub
+Crystal::Beryl::Crypto::FieldArithmetic::P256FieldWithAssembly :: add
+Crystal::Beryl::Crypto::FieldArithmetic::P256FieldWithAssembly :: half
+Crystal::Beryl::Crypto::FieldArithmetic::P256FieldWithAssembly :: mul
+Crystal::Beryl::Crypto::FieldArithmetic::P256FieldWithAssembly :: mul_with_multiply
+Crystal::Beryl::Crypto::FieldArithmetic::P256FieldWithAssembly :: mul_with_wide_multiply
+Crystal::Beryl::Crypto::FieldArithmetic::P256FieldWithAssembly :: square
+Crystal::Beryl::Crypto::FieldArithmetic::P256FieldWithAssembly :: square_with_wide_multiply
+Crystal::Beryl::Crypto::FieldArithmetic::P256FieldWithAssembly :: sub
+Crystal::Beryl::Crypto::FieldArithmetic::{{ fiat_module }}WithAssembly :: mul
+Crystal::Beryl::Crypto::ProcessorFeatures :: extended_control_register
+Crystal::Beryl::Crypto::ProcessorFeatures :: processor_identification
+Crystal::Beryl::Crypto::V1::* # add_unchecked
+Crystal::Beryl::Crypto::V1::* # double
+Crystal::Beryl::Crypto::V1::* # finish_addition
+Crystal::Beryl::Crypto::V1::* :: double_into
+Crystal::Beryl::Crypto::V1::* :: multiply_constant_time
+Crystal::Beryl::Crypto::V1::* :: select_affine
+Crystal::Beryl::Crypto::V1::* :: select_multiple
+Crystal::Beryl::Crypto::V1::ChaCha20WithVectorInstructions # *
+Crystal::Beryl::Crypto::V1::ChaCha20WithVectorInstructions :: run_absorbing_groups
+Crystal::Beryl::Crypto::V1::ChaCha20WithVectorInstructions :: run_sharing_groups
+Crystal::Beryl::Crypto::V1::ChaCha20WithVectorInstructions :: seal_last_bytes_absorbing
+Crystal::Beryl::Crypto::V1::ChaCha20WithVectorInstructions :: write_subkey
+Crystal::Beryl::Crypto::V1::ChaCha20WithVectorInstructions :: xor_blocks_on_general_registers
+Crystal::Beryl::Crypto::V1::ChaCha20WithVectorInstructions :: xor_extended_blocks
+Crystal::Beryl::Crypto::V1::ChaCha20WithVectorInstructions :: xor_first_group
+Crystal::Beryl::Crypto::V1::ChaCha20WithVectorInstructions :: xor_groups
+Crystal::Beryl::Crypto::V1::ChaCha20WithVectorInstructions :: xor_groups_absorbing
+Crystal::Beryl::Crypto::V1::ChaCha20WithVectorInstructions :: xor_groups_of
+Crystal::Beryl::Crypto::V1::DiffieHellmanOverCurve25519 :: *
+Crystal::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: *
+Crystal::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: encrypt_after_tag_mask
+Crystal::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: encrypt_counter_blocks
+Crystal::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: open_stitched
+Crystal::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: prepare
+Crystal::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: prepare_hash_key_powers
+Crystal::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: seal
+Crystal::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: seal_stitched_groups
+Crystal::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: write_tag
+Crystal::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: xor_counter_keystream
+Crystal::Beryl::Crypto::V1::MontgomeryMultiplicationInAssembly :: multiply_*
+Crystal::Beryl::Crypto::V1::MontgomeryMultiplicationInAssembly :: multiply_16
+Crystal::Beryl::Crypto::V1::MontgomeryMultiplicationInAssembly :: select_entry_*
+Crystal::Beryl::Crypto::V1::MontgomeryMultiplicationInAssembly :: square_*
+Crystal::Beryl::Crypto::V1::MontgomeryMultiplicationInAssembly :: square_16
+Crystal::Beryl::Crypto::V1::MontgomeryMultiplicationWithIntegerFusedMultiplyAdd :: dual_multiply_*
+Crystal::Beryl::Crypto::V1::MontgomeryMultiplicationWithIntegerFusedMultiplyAdd :: dual_select_*
+Crystal::Beryl::Crypto::V1::MontgomeryMultiplicationWithIntegerFusedMultiplyAdd :: dual_square_*
+Crystal::Beryl::Crypto::V1::MontgomeryMultiplicationWithIntegerFusedMultiplyAdd :: multiply_*
+Crystal::Beryl::Crypto::V1::MontgomeryMultiplicationWithIntegerFusedMultiplyAdd::PrimePair # *
+Crystal::Beryl::Crypto::V1::MontgomeryMultiplicationWithIntegerFusedMultiplyAdd::PublicModulus # *
+Crystal::Beryl::Crypto::V1::MontgomeryMultiplicationWithTwoCarryChains :: multiply_*
+Crystal::Beryl::Crypto::V1::MontgomeryMultiplicationWithTwoCarryChains :: select_entry_*
+Crystal::Beryl::Crypto::V1::MontgomeryMultiplicationWithTwoCarryChains :: square_*
+Crystal::Beryl::Crypto::V1::Poly1305WithWideMultiplication :: absorb_four_lane_groups
+Crystal::Beryl::Crypto::V1::Poly1305WithWideMultiplication :: absorb_groups_with_fused_multiply_add
+Crystal::Beryl::Crypto::V1::Poly1305WithWideMultiplication :: absorb_mixed_groups
+Crystal::Beryl::Crypto::V1::RivestShamirAdleman::PrivateKey # *
+Crystal::Beryl::Crypto::V1::RivestShamirAdleman::PrivateKey # initialize
+Crystal::Beryl::Crypto::V1::RivestShamirAdleman::PublicKey # *
+Crystal::Beryl::Crypto::V1::RivestShamirAdleman::PublicKey # apply_public_exponent
+Crystal::Beryl::Crypto::V1::SecureHashWith32BitWords # compress
+Crystal::Beryl::Crypto::V1::SecureHashWith64BitWords # compress
+Crystal::Beryl::Crypto::V1::SecureHashWith64BitWords :: compress_with_vector_message_schedule
+Crystal::BigNum::Divide :: div_2by1_plain
+Crystal::BigNum::Limbs :: *_with_adx
+Crystal::BigNum::Limbs :: add_n_with_assembly
+Crystal::BigNum::Limbs :: sub_n_with_assembly
+Crystal::BigNum::Multiply :: mul_*_by_*
+Crystal::BigNum::Multiply :: mul_4_by_4_with_assembly
+Crystal::BigNum::NumberTheory :: binary_steps_with_assembly
+Crystal::BigNum::ProcessorKernels :: processor_identification
+Shards::Beryl::Crypto::Compatibility::CipherBlockChainingWithProcessorInstructions :: *
+Shards::Beryl::Crypto::Compatibility::CipherBlockChainingWithProcessorInstructions :: decrypt_pipelined
+Shards::Beryl::Crypto::Compatibility::CipherBlockChainingWithProcessorInstructions :: encrypt_chained
+Shards::Beryl::Crypto::Compatibility::CipherBlockChainingWithProcessorInstructions :: prepare
+Shards::Beryl::Crypto::Compatibility::CipherBlockChainingWithProcessorInstructions :: prepare_decryption_round_keys
+Shards::Beryl::Crypto::Compatibility::SecureHashAlgorithm1 # compress
+Shards::Beryl::Crypto::DataIndependentTiming :: turn_on_unless_on
+Shards::Beryl::Crypto::FieldArithmetic::P256FieldWithAssembly :: add
+Shards::Beryl::Crypto::FieldArithmetic::P256FieldWithAssembly :: half
+Shards::Beryl::Crypto::FieldArithmetic::P256FieldWithAssembly :: mul
+Shards::Beryl::Crypto::FieldArithmetic::P256FieldWithAssembly :: square
+Shards::Beryl::Crypto::FieldArithmetic::P256FieldWithAssembly :: sub
+Shards::Beryl::Crypto::FieldArithmetic::{{ fiat_module }}WithAssembly :: mul
+Shards::Beryl::Crypto::ProcessorFeatures :: processor_identification
+Shards::Beryl::Crypto::V1::* :: select_affine
+Shards::Beryl::Crypto::V1::* :: select_multiple
+Shards::Beryl::Crypto::V1::ChaCha20WithVectorInstructions :: write_subkey
+Shards::Beryl::Crypto::V1::ChaCha20WithVectorInstructions :: xor_blocks_on_general_registers
+Shards::Beryl::Crypto::V1::ChaCha20WithVectorInstructions :: xor_extended_blocks
+Shards::Beryl::Crypto::V1::ChaCha20WithVectorInstructions :: xor_groups
+Shards::Beryl::Crypto::V1::ChaCha20WithVectorInstructions :: xor_groups_absorbing
+Shards::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: *
+Shards::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: encrypt_after_tag_mask
+Shards::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: prepare
+Shards::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: prepare_hash_key_powers
+Shards::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: seal
+Shards::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: write_tag
+Shards::Beryl::Crypto::V1::GaloisCounterModeWithProcessorInstructions :: xor_counter_keystream
+Shards::Beryl::Crypto::V1::MontgomeryMultiplicationInAssembly :: multiply_*
+Shards::Beryl::Crypto::V1::MontgomeryMultiplicationInAssembly :: multiply_16
+Shards::Beryl::Crypto::V1::MontgomeryMultiplicationInAssembly :: select_entry_*
+Shards::Beryl::Crypto::V1::MontgomeryMultiplicationInAssembly :: square_*
+Shards::Beryl::Crypto::V1::MontgomeryMultiplicationInAssembly :: square_16
+Shards::Beryl::Crypto::V1::SecureHashWith32BitWords # compress
+Shards::Beryl::Crypto::V1::SecureHashWith64BitWords # compress
+<asm> a
+<asm> adc
+<asm> adcq
+<asm> adcs
+<asm> adcx
+<asm> adcxq
+<asm> add
+<asm> addl
+<asm> addq
+<asm> adds
+<asm> adox
+<asm> adoxq
+<asm> aesd
+<asm> aesdec
+<asm> aesdeclast
+<asm> aese
+<asm> aesenc
+<asm> aesenclast
+<asm> aesimc
+<asm> aesmc
+<asm> and
+<asm> andn
+<asm> andq
+<asm> b.ne
+<asm> bit
+<asm> bswap
+<asm> c
+<asm> cc
+<asm> cmovc
+<asm> cmovncq
+<asm> cmp
+<asm> counter
+<asm> cpuid
+<asm> csel
+<asm> cswap
+<asm> dec
+<asm> dirflag
+<asm> divq
+<asm> dup
+<asm> eor
+<asm> eor3
+<asm> ext
+<asm> extr
+<asm> flags
+<asm> fpsr
+<asm> half
+<asm> high
+<asm> imul
+<asm> jmp
+<asm> jnz
+<asm> k1
+<asm> k2
+<asm> kmovb
+<asm> ld1
+<asm> ld1r
+<asm> ld4r
+<asm> ldp
+<asm> ldr
+<asm> lea
+<asm> low
+<asm> lsl
+<asm> lsr
+<asm> m
+<asm> memory
+<asm> mov
+<asm> movabsq
+<asm> movdqa
+<asm> movdqu
+<asm> movi
+<asm> movk
+<asm> movl
+<asm> movq
+<asm> movz
+<asm> mul
+<asm> mulq
+<asm> mulx
+<asm> mulxq
+<asm> open
+<asm> or
+<asm> p
+<asm> paddd
+<asm> pinsrd
+<asm> por
+<asm> pshufb
+<asm> pshufd
+<asm> pslld
+<asm> psrld
+<asm> pxor
+<asm> r
+<asm> r10
+<asm> r11
+<asm> r12
+<asm> r13
+<asm> r14
+<asm> r15
+<asm> r8
+<asm> r9
+<asm> rax
+<asm> rbp
+<asm> rbx
+<asm> rcx
+<asm> rdi
+<asm> rdx
+<asm> rev
+<asm> rev32
+<asm> rev64
+<asm> ror
+<asm> rorx
+<asm> rsi
+<asm> sbb
+<asm> sbbq
+<asm> sbcs
+<asm> scmul
+<asm> seal
+<asm> sha1msg1
+<asm> sha1msg2
+<asm> sha1nexte
+<asm> sha1rnds4
+<asm> sha256h
+<asm> sha256h2
+<asm> sha256msg1
+<asm> sha256rnds2
+<asm> sha256su0
+<asm> sha256su1
+<asm> sha512h
+<asm> sha512h2
+<asm> sha512su1
+<asm> shl
+<asm> shlq
+<asm> shr
+<asm> shrdq
+<asm> shrq
+<asm> sli
+<asm> square
+<asm> st1
+<asm> stp
+<asm> str
+<asm> sub
+<asm> subq
+<asm> subs
+<asm> tbl
+<asm> the
+<asm> this
+<asm> trn1
+<asm> trn2
+<asm> umulh
+<asm> unknown
+<asm> ushr
+<asm> v0
+<asm> v1
+<asm> v10
+<asm> v11
+<asm> v12
+<asm> v13
+<asm> v14
+<asm> v15
+<asm> v16
+<asm> v17
+<asm> v18
+<asm> v19
+<asm> v2
+<asm> v20
+<asm> v21
+<asm> v22
+<asm> v23
+<asm> v24
+<asm> v25
+<asm> v26
+<asm> v27
+<asm> v28
+<asm> v29
+<asm> v3
+<asm> v30
+<asm> v31
+<asm> v4
+<asm> v5
+<asm> v6
+<asm> v7
+<asm> v8
+<asm> v9
+<asm> vaesenc
+<asm> valignq
+<asm> vbroadcasti128
+<asm> vbroadcasti32x4
+<asm> vextracti128
+<asm> vextracti32x4
+<asm> vextracti64x4
+<asm> vinserti128
+<asm> vmovd
+<asm> vmovdqa
+<asm> vmovdqa64
+<asm> vmovdqu
+<asm> vmovdqu32
+<asm> vmovdqu64
+<asm> vmovq
+<asm> volatile
+<asm> vpaddd
+<asm> vpaddq
+<asm> vpalignr
+<asm> vpand
+<asm> vpandq
+<asm> vpblendmq
+<asm> vpbroadcastd
+<asm> vpbroadcastq
+<asm> vpcmpeqq
+<asm> vpcmpuq
+<asm> vperm2i128
+<asm> vpermi2q
+<asm> vpextrq
+<asm> vpinsrd
+<asm> vpmadd52huq
+<asm> vpmadd52luq
+<asm> vpmovzxbq
+<asm> vpmuludq
+<asm> vpor
+<asm> vporq
+<asm> vprold
+<asm> vprorq
+<asm> vpshufb
+<asm> vpshufd
+<asm> vpslld
+<asm> vpsllq
+<asm> vpsrld
+<asm> vpsrldq
+<asm> vpsrlq
+<asm> vpsubq
+<asm> vpternlogq
+<asm> vpunpckhqdq
+<asm> vpunpcklqdq
+<asm> vpxor
+<asm> vpxord
+<asm> vpxorq
+<asm> vzeroupper
+<asm> w0
+<asm> w1
+<asm> w10
+<asm> w14
+<asm> w15
+<asm> w19
+<asm> w2
+<asm> w20
+<asm> w21
+<asm> w22
+<asm> w3
+<asm> w4
+<asm> w5
+<asm> w6
+<asm> w7
+<asm> w8
+<asm> x0
+<asm> x1
+<asm> x10
+<asm> x11
+<asm> x12
+<asm> x13
+<asm> x14
+<asm> x15
+<asm> x16
+<asm> x17
+<asm> x19
+<asm> x2
+<asm> x20
+<asm> x21
+<asm> x22
+<asm> x23
+<asm> x24
+<asm> x25
+<asm> x26
+<asm> x27
+<asm> x3
+<asm> x4
+<asm> x5
+<asm> x6
+<asm> x7
+<asm> x8
+<asm> x9
+<asm> xgetbv
+<asm> xmm
+<asm> xmm0
+<asm> xmm1
+<asm> xmm10
+<asm> xmm11
+<asm> xmm12
+<asm> xmm13
+<asm> xmm14
+<asm> xmm15
+<asm> xmm16
+<asm> xmm17
+<asm> xmm18
+<asm> xmm19
+<asm> xmm2
+<asm> xmm20
+<asm> xmm21
+<asm> xmm22
+<asm> xmm23
+<asm> xmm24
+<asm> xmm25
+<asm> xmm26
+<asm> xmm27
+<asm> xmm28
+<asm> xmm29
+<asm> xmm3
+<asm> xmm30
+<asm> xmm31
+<asm> xmm4
+<asm> xmm5
+<asm> xmm6
+<asm> xmm7
+<asm> xmm8
+<asm> xmm9
+<asm> xor
+<asm> xorl
+<asm> xorq
+<asm> ymm
+<asm> ymm0
+<asm> ymm1
+<asm> ymm10
+<asm> ymm11
+<asm> ymm12
+<asm> ymm13
+<asm> ymm14
+<asm> ymm15
+<asm> ymm2
+<asm> ymm3
+<asm> ymm4
+<asm> ymm5
+<asm> ymm6
+<asm> ymm7
+<asm> ymm8
+<asm> ymm9
+<asm> zmm
+<asm> zmm0
+<asm> zmm1
+<asm> zmm10
+<asm> zmm11
+<asm> zmm12
+<asm> zmm13
+<asm> zmm14
+<asm> zmm15
+<asm> zmm16
+<asm> zmm17
+<asm> zmm18
+<asm> zmm19
+<asm> zmm2
+<asm> zmm20
+<asm> zmm21
+<asm> zmm22
+<asm> zmm23
+<asm> zmm24
+<asm> zmm25
+<asm> zmm26
+<asm> zmm27
+<asm> zmm28
+<asm> zmm29
+<asm> zmm3
+<asm> zmm30
+<asm> zmm31
+<asm> zmm4
+<asm> zmm5
+<asm> zmm6
+<asm> zmm7
+<asm> zmm8
+<asm> zmm9

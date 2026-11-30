@@ -1,0 +1,41 @@
+name: CPU floor gate
+
+# From amberframework/homebrew-amber_cli#28 (merge head 0bf065e5). Tests scripts/check_cpu_floor.rb itself (test/cpu_floor/run_gate_tests.rb), with the
+# runner's own GNU assembler, linker and objdump:
+#   - on x86_64, the assembly fixtures: the guarded fixture must pass and each defeat
+#     fixture (the review's unguarded AVX2 and BMI2 functions, and unguarded calls of
+#     dispatched functions) must fail;
+#   - on both architectures, main's bottles from before #28, downloaded and checked by
+#     the sha256 main's formulae pinned, must fail.
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  test:
+    name: "Gate tests on ${{ matrix.os }}"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+    steps:
+      - name: Check out tap
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Tools
+        run: |
+          ruby --version
+          as --version | head -1
+          objdump --version | head -1
+
+      - name: Run the gate tests
+        run: ruby test/cpu_floor/run_gate_tests.rb

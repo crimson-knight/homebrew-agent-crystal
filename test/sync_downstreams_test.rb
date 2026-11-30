@@ -92,6 +92,29 @@ class SyncDownstreamsTest < Minitest::Test
       rewrite(text)
   end
 
+def test_keg_folders_and_bottle_files_take_the_current_revision
+  current = DownstreamSync::Release.new(version: "1.22.3-incremental-6", source_commit: CURRENT_RELEASE.source_commit,
+    bottles_commit: "c" * 40, archive_sha256: "a" * 64, bottle_sha256_by_tag: {}, revision: 1)
+  rules = DownstreamSync.list_of_release_rules(current, [BOTTLED_EARLIER_RELEASE])
+  text = <<~TEXT
+    keg: /opt/homebrew/Cellar/agent-crystal/1.22.3-incremental-4/bin
+    file: agent-crystal-1.22.3-incremental-6.arm64_tahoe.bottle.1.tar.gz
+    url: releases/download/agent-crystal-1.22.3-incremental-6/agent-crystal-1.22.3-incremental-6_1.arm64_tahoe.bottle.1.tar.gz
+    done: Cellar/agent-crystal/1.22.3-incremental-6_1/bin
+  TEXT
+  stale = DownstreamSync.list_of_stale_pins_in("file", text, rules).map { |pin| [pin.line_number, pin.old_token] }
+  assert_equal [[1, "1.22.3-incremental-4"], [2, "1.22.3-incremental-6"]], stale
+  rewritten = DownstreamSync.rewrite_pins(text, rules)
+  assert_includes rewritten, "keg: /opt/homebrew/Cellar/agent-crystal/1.22.3-incremental-6_1/bin"
+  assert_includes rewritten, "file: agent-crystal-1.22.3-incremental-6_1.arm64_tahoe.bottle.1.tar.gz"
+  assert_includes rewritten, "url: releases/download/agent-crystal-1.22.3-incremental-6/agent-crystal-1.22.3-incremental-6_1.arm64_tahoe"
+  assert_empty DownstreamSync.list_of_stale_pins_in("file", rewritten, rules)
+end
+
+def test_revision_zero_adds_no_package_version_rules
+  assert_empty DownstreamSync.list_of_package_version_rules(CURRENT_RELEASE)
+end
+
   def test_the_current_release_and_other_text_are_left_alone
     text = "alpha-1.22.3-incremental-6-minecart and incremental-6\nbranch: incremental-compilation\nversion 1.22.30-incremental-40\n"
     assert_empty stale_tokens(text)

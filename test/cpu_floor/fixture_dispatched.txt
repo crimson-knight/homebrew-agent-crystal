@@ -1,0 +1,3 @@
+Fixture::Kernels :: double_into
+Fixture::Kernels :: sum_wide
+<asm> mulx

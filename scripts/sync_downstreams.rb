@@ -52,8 +52,13 @@ module DownstreamSync
   class SyncRefused < StandardError; end
 
   # One compiler release: its version and every hash a pin could name it by.
-  Release = Struct.new(:version, :source_commit, :bottles_commit, :archive_sha256, :bottle_sha256_by_tag,
+  Release = Struct.new(:version, :source_commit, :bottles_commit, :archive_sha256, :bottle_sha256_by_tag, :revision,
     keyword_init: true) do
+    # The installed package version: the keg folder and bottle file names carry it.
+    def package_version
+      revision.to_i.positive? ? "#{version}_#{revision}" : version
+    end
+
     def short_version
       version[/incremental-\d+\z/]
     end
@@ -107,7 +112,8 @@ module DownstreamSync
       source_commit: source_commit,
       bottles_commit: commit,
       archive_sha256: formula_text[/^  sha256 "([0-9a-f]{64})"$/, 1],
-      bottle_sha256_by_tag: formula_text.scan(BOTTLE_SHA256_PATTERN).to_h
+      bottle_sha256_by_tag: formula_text.scan(BOTTLE_SHA256_PATTERN).to_h,
+      revision: formula_text[/^  revision (\d+)$/, 1].to_i
     )
   end
 
@@ -190,8 +196,28 @@ module DownstreamSync
       list_of_rules << TokenRule.new(pattern: /(?<![\w.-])#{Regexp.escape(short_version)}(?!\d|\.\d)/,
         new_token: current_release.short_version, label: short_version)
     end
+    list_of_rules.concat(list_of_package_version_rules(current_release))
     list_of_rules << TokenRule.new(pattern: HEAD_KEG_PATTERN, new_token: nil, label: "a HEAD keg, pinned to no release")
     list_of_rules
+  end
+
+  # A keg folder (agent-crystal/<version>) or a bottle file name
+  # (agent-crystal-<version>.<tag>.bottle...) carries the package version, which has
+  # the formula's revision. Once the version rules have moved a pin to the current
+  # version, these give it the current revision (none for revision 0). The tap release tag
+  # (agent-crystal-<version>/) names the version alone and is left as it is.
+  def list_of_package_version_rules(current_release)
+    return [] unless current_release.revision.to_i.positive?
+
+    version = Regexp.escape(current_release.version)
+    package_version = current_release.package_version
+    not_current = "(?!_#{current_release.revision}(?!\\d))"
+    [
+      TokenRule.new(pattern: %r{(?<=agent-crystal/)#{version}#{not_current}(?:_\d+)?(?!\d|\.\d)},
+        new_token: package_version, label: "#{current_release.version} keg"),
+      TokenRule.new(pattern: /(?<=agent-crystal-)#{version}#{not_current}(?:_\d+)?(?=\.[a-z])/,
+        new_token: package_version, label: "#{current_release.version} bottle file"),
+    ]
   end
 
   def list_of_stale_pins_in(file, text, list_of_rules)

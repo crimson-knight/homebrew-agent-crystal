@@ -5,6 +5,7 @@ class AgentCrystal < Formula
   version "1.22.3-incremental-8"
   sha256 "00ec184aa828f702071226ccf033725a88184dc57e0861adc524dc62ef5d35d3"
   license "Apache-2.0"
+  revision 1
 
   # Install `stable`: it is the tagged release tarball verified by the sha256 above.
   # `head` follows the moving tip of the incremental-compilation branch with no hash,
@@ -14,14 +15,6 @@ class AgentCrystal < Formula
   livecheck do
     url "https://github.com/crimson-knight/crystal/releases"
     regex(/^v?(\d+(?:\.\d+)+(?:-[A-Za-z0-9.-]+)?)$/i)
-  end
-
-  bottle do
-    root_url "https://github.com/crimson-knight/homebrew-agent-crystal/releases/download/agent-crystal-1.22.3-incremental-8"
-    rebuild 1
-    sha256 cellar: :any, arm64_tahoe:  "cd1c3871d90821f061483de826e8d2654642936d4938b90181094ee8798f15fb"
-    sha256 cellar: :any, arm64_linux:  "ff2587aade39ee8bd8c4c51470706a49b4367a1d3b11ec09e693544f3da0040b"
-    sha256 cellar: :any, x86_64_linux: "22e37197a0a689088830c71e66cbef1f85a453f2de7f36ec57356d60be68f082"
   end
 
   depends_on "cmake" => :build
@@ -114,7 +107,11 @@ class AgentCrystal < Formula
     ].join(":")
     config_path = "\\$$ORIGIN/#{stdlib_install_dir.relative_path_from(crystal_install_dir)}/src"
 
-    release_flags = ["release=true", "FLAGS=--no-debug"]
+    # Bottles pour on any CPU of their platform, so the compiler is built for the
+    # oldest one (see #baseline_cpu) instead of the CPU of the build machine.
+    compiler_flags = ["--no-debug"]
+    compiler_flags += ["--mcpu", baseline_cpu] if build.bottle?
+    release_flags = ["release=true", "FLAGS=#{compiler_flags.join(" ")}"]
     crystal_build_opts = release_flags + [
       "CRYSTAL_CONFIG_LIBRARY_PATH=#{config_library_path}",
       "CRYSTAL_CONFIG_PATH=#{config_path}",
@@ -166,13 +163,17 @@ class AgentCrystal < Formula
   # instead of compiling it. It runs after install because the compiler only uses a
   # seed built by its final executable, which Homebrew relinks at the end of install.
   # The compiler cache for that one run lives in Homebrew's temporary folder and is
-  # removed afterward.
+  # removed afterward. crystal-alpha tunes what it builds to the CPU it runs on unless
+  # --mcpu names one, and that CPU name can claim features a virtual machine hides,
+  # so CRYSTAL_OPTS builds the seed, and the script that writes it, for LLVM's generic
+  # CPU of the architecture: the x86-64 baseline, or Armv8.0-A on arm64.
   post_install_steps do
     remove "agent-crystal-seed-cache", base: :temp, recursive: true
     run "crystal-alpha", base:           :bin,
                          args:           ["run", "{{libexec}}/seed_macro_run.cr", "--",
                                           "{{bin}}/crystal-alpha", "{{pkgshare}}/src"],
-                         env:            { "CRYSTAL_CACHE_DIR" => "{{temp}}/agent-crystal-seed-cache" },
+                         env:            { "CRYSTAL_CACHE_DIR" => "{{temp}}/agent-crystal-seed-cache",
+                                           "CRYSTAL_OPTS"      => "--mcpu generic" },
                          writable_paths: ["{{pkgshare}}", "{{temp}}/agent-crystal-seed-cache"]
     remove "agent-crystal-seed-cache", base: :temp, recursive: true
   end
@@ -279,6 +280,15 @@ class AgentCrystal < Formula
                             .select(&:directory?)
                             .map(&:to_s)
     (list_of_library_paths + [(HOMEBREW_PREFIX/"lib").to_s]).uniq.sort
+  end
+
+  # The oldest CPU each bottle serves, as an LLVM CPU name: the M1 core on macOS,
+  # Armv8.0-A on arm64 Linux, and the x86-64 baseline on x86_64 Linux, below
+  # Homebrew's own core2 floor for x86_64 bottles.
+  def baseline_cpu
+    return "apple-m1" if OS.mac?
+
+    Hardware::CPU.arm? ? "generic" : "x86-64"
   end
 
   def install_wrapper(command_name)
