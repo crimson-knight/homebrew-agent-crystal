@@ -1,0 +1,10 @@
+# The arm64 counterpart of defeat_unguarded.s, for the agent-crystal keg check's
+# must-fail control on arm64 Linux and macOS. One function outside Beryl, with no
+# processor check, runs an LSE atomic (above Armv8.0-A) and an I8MM matrix multiply
+# (above the M1 core). check_cpu_floor.rb must fail it at armv8.0 and at apple-m1.
+.text
+.globl main
+main:
+  ldaddal w0, w1, [x2]
+  smmla v0.4s, v1.16b, v2.16b
+  ret
