@@ -227,12 +227,19 @@ module DownstreamSync
 
       list_of_rules.each do |rule|
         line.to_enum(:scan, rule.pattern).map { Regexp.last_match }.each do |match|
-          new_token = rule.has_a_replacement? ? match[0].sub(rule.pattern, rule.new_token) : "(#{rule.label}; pin it by hand)"
+          new_token = rule.has_a_replacement? ? replacement_for(match[0], rule) : "(#{rule.label}; pin it by hand)"
           list_of_stale_pins << StalePin.new(file: file, line_number: line_number, old_token: match[0], new_token: new_token)
         end
       end
     end
     list_of_stale_pins
+  end
+
+  # The token a matched pin becomes. The keg and bottle file rules look behind the token
+  # (agent-crystal/, agent-crystal-), so they cannot match it alone; their replacement holds
+  # no back reference, so it is the new token as it stands.
+  def replacement_for(token, rule)
+    rule.new_token.include?("\\") ? token.sub(rule.pattern, rule.new_token) : rule.new_token
   end
 
   def rewrite_pins(text, list_of_rules)
@@ -284,7 +291,7 @@ module DownstreamSync
       list_of_lines.insert(revision_anchor_index(list_of_lines) + 1, "  revision 1\n")
       rebuilt = list_of_lines.join
     end
-    compiler_comment = "  # Built with agent-crystal #{current_release.version} (tap commit #{current_release.bottles_commit[0, 12]}).\n" \
+    compiler_comment = "  # Built with agent-crystal #{current_release.package_version} (tap commit #{current_release.bottles_commit[0, 12]}).\n" \
                        "  # scripts/sync_downstreams.rb (crimson-knight/homebrew-agent-crystal) raises the revision when agent-crystal moves.\n"
     rebuilt = rebuilt.sub(COMPILER_COMMENT_PATTERN, "")
     rebuilt = rebuilt.sub(/^#{Regexp.escape(COMPILER_DEPENDENCY_LINE)}(.*)$/) { "#{compiler_comment}#{COMPILER_DEPENDENCY_LINE}#{Regexp.last_match(1)}" }
@@ -292,8 +299,11 @@ module DownstreamSync
     rebuilt
   end
 
+  # A formula is built on the current release when its compiler comment names the current
+  # package version (with the revision) and bottles commit: a new revision of the same
+  # version (a formula change that changes what the compiler builds) rebuilds it too.
   def formula_names_compiler?(text, current_release)
-    text.include?("# Built with agent-crystal #{current_release.version} ")
+    text.include?("# Built with agent-crystal #{current_release.package_version} (tap commit #{current_release.bottles_commit[0, 12]}).")
   end
 
   def formula_has_bottles?(text)
@@ -377,7 +387,7 @@ module DownstreamSync
     end
     downstream.fetch("list_of_formulae_to_rebuild", []).each do |file|
       text = read_file.call(file)
-      list_of_problems << "#{file} is not rebuilt on agent-crystal #{current_release.version}" unless formula_names_compiler?(text, current_release)
+      list_of_problems << "#{file} is not rebuilt on agent-crystal #{current_release.package_version}" unless formula_names_compiler?(text, current_release)
       if downstream["bottles_workflow"] && !formula_has_bottles?(text)
         list_of_problems << "#{file} has no bottles yet (ruby scripts/sync_downstreams.rb bottles)"
       end
@@ -456,7 +466,7 @@ module DownstreamSync
       next if formula_names_compiler?(text, current_release)
 
       File.write(path, rebuild_formula_text(text, current_release))
-      list_of_changes << "#{file}: revision raised, bottle block removed, built with agent-crystal #{current_release.version}"
+      list_of_changes << "#{file}: revision raised, bottle block removed, built with agent-crystal #{current_release.package_version}"
     end
     return puts("OK      #{repository}: nothing to change") if list_of_changes.empty?
 
