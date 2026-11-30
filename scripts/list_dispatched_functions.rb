@@ -1,5 +1,3 @@
-# From amberframework/homebrew-amber_cli#28 (merge head 0bf065e5e98c9c8c7f5e66ecd06f80252a55409b).
-#
 # Lists the functions whose code may run above the CPU floor because they pick it at
 # run time, read from Crystal source at the commits a bottle was built from:
 #

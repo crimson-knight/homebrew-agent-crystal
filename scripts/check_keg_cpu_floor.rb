@@ -5,7 +5,7 @@
 # machine, must target the floor. Run it after `brew postinstall`, so the seed is there.
 #
 #   1. Static: every ELF or Mach-O file and static archive in the keg is disassembled by
-#      check_cpu_floor.rb (from homebrew-amber_cli#28), and every instruction above the
+#      check_cpu_floor.rb (from homebrew-amber_cli#30), and every instruction above the
 #      floor must sit in code that picks it at run time. The run-time-dispatched
 #      functions are read by list_dispatched_functions.rb from the keg's own standard
 #      library and compiler source (share/agent-crystal/src), the source the compiler

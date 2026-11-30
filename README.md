@@ -89,6 +89,10 @@ when this formula moves. In order:
    compiler, the seed and a program it builds must run under qemu with that CPU.
    A formula change that is not a version change and needs new bottles raises
    `revision`.
+   `.github/workflows/cpu-floor-gate.yml` tests the gate itself on every pull
+   request. `scripts/check_bottle_cpu_baseline.rb` is the same gate for a downstream
+   formula built with the compiler, as homebrew-amber_cli runs it on its bottles; the
+   gate scripts here match that tap's, plus the core2 floor.
 4. In a full clone of this tap with main pulled (the script refuses a shallow or
    stale one), move every downstream to the release. `gh` must be signed in with
    the `workflow` scope, because the pull requests edit workflows.
