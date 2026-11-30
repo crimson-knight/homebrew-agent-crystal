@@ -1,12 +1,22 @@
-# From amberframework/homebrew-amber_cli#28 (merge head 0bf065e5e98c9c8c7f5e66ecd06f80252a55409b). This copy also runs the fixtures at core2.
+# From amberframework/homebrew-amber_cli#30 (head 4c20ef1f79b3a879e1765d55b36a094e20f780fc). This copy
+# also runs the x86_64 fixtures at core2, the agent-crystal tap's x86_64 floor, and
+# runs the keg check's arm64 must-fail control.
 #
 # Tests scripts/check_cpu_floor.rb on this machine's architecture:
 #
-#   x86_64   the assembly fixtures here (build_fixtures.sh): guarded.s must pass, with
-#            each rule it exercises named in the output; the defeat fixtures must fail,
-#            each on the function it plants, at the x86-64 floor and at core2 (the
-#            agent-crystal tap's floor). Then main's x86_64 bottles from before #28.
-#   aarch64  main's arm64_linux bottles from before #28.
+#   x86_64   the assembly fixtures here (build_fixtures.sh), with fixture_dispatched.txt
+#            and fixture_reviewed.txt: guarded.s and reviewed.s must pass, with each rule
+#            and named exception they exercise in the output; every defeat fixture (the
+#            reviews' defeat binaries among them) must fail, each on what it plants.
+#            Each fixture runs again at core2 and must give the same result, except
+#            where its only instructions above the floor are SSSE3, which core2 runs
+#            (Fixture#at_core2 names those). Then main's x86_64 bottles from before #28.
+#   aarch64  the arm64 fixtures (arm64/*.s): table.s, whose constant table is read only
+#            through its adr register, must pass; the defeats, whose table is branched
+#            into or whose function branches indirectly, must fail on the SVE its bytes
+#            decode to. defeat_unguarded, the keg check's must-fail control (an LSE
+#            atomic and an I8MM multiply), must fail at armv8.0 and at apple-m1. Then
+#            main's arm64_linux bottles from before #28.
 #
 # main's bottles from before #28 were built for the build machine's CPU and stop with
 # SIGILL on older ones, so the gate must fail every one of them. Each is downloaded from
@@ -21,20 +31,67 @@ require "tmpdir"
 HERE = __dir__
 GATE = File.expand_path("../../scripts/check_cpu_floor.rb", HERE)
 REVIEWED = File.expand_path("../../scripts/cpu_floor_reviewed.txt", HERE)
+FIXTURE_REVIEWED = File.join(HERE, "fixture_reviewed.txt")
 RELEASES = "https://github.com/amberframework/homebrew-amber_cli/releases/download".freeze
 
-Fixture = Struct.new(:name, :expected_status, :list_of_expected_lines)
+# at_core2: [status, lines] expected at the core2 floor, when they differ from the x86-64 floor's.
+Fixture = Struct.new(:name, :expected_status, :list_of_expected_lines, :at_core2)
 OldBottle = Struct.new(:label, :url, :sha256, :list, :binary_glob)
 
-LIST_OF_FIXTURES = [
+LIST_OF_FIXTURES = {
+  "x86_64" => [
   Fixture.new("guarded", 0, [
-    /behind a processor-flag branch in 1 other functions, 1 xgetbv behind the OSXSAVE check/,
-    /Beryl::Crypto or BigNum assembly, check not followed: \*Beryl::Crypto::Fixture::field_multiply/,
-  ]),
+    /2 proven per caller, 4 call sites checked, 1 of them in listed functions/,
+    /7 behind a processor-flag branch in 2 other functions, 1 xgetbv behind the OSXSAVE check; none anywhere else/,
+  ], [0, [
+    /2 proven per caller, 4 call sites checked, 1 of them in listed functions/,
+    /6 behind a processor-flag branch in 2 other functions, 1 xgetbv behind the OSXSAVE check; none anywhere else/,
+  ]]),
+  Fixture.new("reviewed", 0, [
+    /dispatched on object state, call sites not checked: \*Beryl::Crypto::V1::RivestShamirAdleman::PrivateKey#compute_private_operation.* \(ADX, AVX-512, BMI2; AVX \(VEX\) only after AVX-512 has run\)/,
+    /reviewed, every call site behind the constant's flag byte: \*Grant::SQLiteEngine::Varint::decode_long_with_bit_extract.*flag Grant::SQLiteEngine::ProcessorKernels::X86_64_V3/,
+    /KNOWN DEFECT, reviewed and passed: \*Fixture::Kernels::known_defect.* \(SSSE3\)/,
+  ], [0, [
+    /dispatched on object state, call sites not checked: \*Beryl::Crypto::V1::RivestShamirAdleman::PrivateKey#compute_private_operation.* \(ADX, AVX-512, BMI2; AVX \(VEX\) only after AVX-512 has run\)/,
+    /reviewed, every call site behind the constant's flag byte: \*Grant::SQLiteEngine::Varint::decode_long_with_bit_extract.*flag Grant::SQLiteEngine::ProcessorKernels::X86_64_V3/,
+  ]]),
+  # The review of #28 at 18cda8a0.
   Fixture.new("defeat_unguarded", 1, [/\*Evil::zero_with_avx2/, /\*Evil::rotate_with_bmi2/]),
   Fixture.new("defeat_dispatched_call", 1, [/unguarded call at 0x[0-9a-f]+ in main -> \*Fixture::Kernels::sum_wide/]),
   Fixture.new("defeat_dispatched_argument", 1, [/unguarded call at 0x[0-9a-f]+ in main -> \*Fixture::Kernels::double_into/]),
-].freeze
+  # The review of #28 at 0bf065e5, d1 to d9.
+  Fixture.new("defeat_wrong_flag", 1, [/unguarded: AVX \(VEX\)=1, AVX\/AVX2 \(ymm\)=1 in 1 functions/, /^\s+2 main$/]),
+  Fixture.new("defeat_unrelated_branch", 1, [/unguarded: AVX \(VEX\)=1, AVX\/AVX2 \(ymm\)=1 in 1 functions/, /^\s+2 main$/]),
+  Fixture.new("defeat_inverted_branch", 1, [/unguarded: AVX \(VEX\)=1, AVX\/AVX2 \(ymm\)=1 in 1 functions/, /^\s+2 main$/]),
+  Fixture.new("defeat_inverted_argument", 1, [/unguarded call at 0x[0-9a-f]+ in main -> \*Fixture::Kernels::double_into.* \(BMI2\)/]),
+  Fixture.new("defeat_listed_intermediary", 1, [/unguarded call from a listed function at 0x[0-9a-f]+ in \*Fixture::Kernels::relay.* -> \*Fixture::Kernels::sum_wide/]),
+  Fixture.new("defeat_hidden_table", 1, [/constant table at 0x[0-9a-f]+ in main decodes to \d+ instructions above the floor/]),
+  Fixture.new("defeat_bignum_name", 1, [/unguarded: AVX \(VEX\)=1, AVX\/AVX2 \(ymm\)=1, BMI2=1 in 1 functions/, /\*Money::BigNum::multiply/]),
+  Fixture.new("defeat_forced_flag", 1, [/unguarded: AVX \(VEX\)=1, AVX\/AVX2 \(ymm\)=1 in 1 functions/, /^\s+2 main$/]),
+  Fixture.new("defeat_unmasked_flag", 1, [/unguarded: AVX \(VEX\)=1, AVX\/AVX2 \(ymm\)=1 in 1 functions/, /^\s+2 main$/]),
+  # The NITs of that review: the object-state exemption and the init-flag review.
+  Fixture.new("defeat_object_state_type", 1, [/unguarded call at 0x[0-9a-f]+ in main -> \*Beryl::Crypto::V1::ChaCha20WithVectorInstructions#xor_lanes.* \(SSSE3\)/], [0, []]),
+  Fixture.new("defeat_object_state_set", 1, [/unguarded call at 0x[0-9a-f]+ in main -> \*Beryl::Crypto::V1::RivestShamirAdleman::PrivateKey#digest.* \(SHA\)/]),
+  # The review of #30 at 3da8e16c, MINOR 3: AVX and AVX2 in an object-state method pass
+  # only after an AVX-512 instruction has run on every path to them.
+  Fixture.new("defeat_object_state_avx2", 1, [/unguarded call at 0x[0-9a-f]+ in main -> \*Beryl::Crypto::V1::RivestShamirAdleman::PublicKey#verify_pss_signature.* \(AVX \(VEX\), AVX\/AVX2 \(ymm\)\)/]),
+  Fixture.new("defeat_object_state_skipped", 1, [/unguarded call at 0x[0-9a-f]+ in main -> \*Beryl::Crypto::V1::MontgomeryMultiplicationWithIntegerFusedMultiplyAdd::PublicModulus#exponentiate.* \(AVX \(VEX\)/]),
+  Fixture.new("defeat_init_flag_name", 1, [/unguarded call at 0x[0-9a-f]+ in main -> \*MyGrant::SQLiteEngine::Varint::decode_long_with_bit_extract/]),
+  Fixture.new("defeat_init_flag_byte", 1, [/unguarded call at 0x[0-9a-f]+ in main -> \*Grant::SQLiteEngine::Varint::decode_long_with_bit_extract/]),
+  ],
+  # The arm64 constant tables of Beryl's SHA compress functions.
+  "aarch64" => [
+    # The keg check's must-fail control (scripts/check_keg_cpu_floor.rb).
+    Fixture.new("defeat_unguarded", 1, [/unguarded: .*LSE atomics \(v8.1\)=1.* in 1 functions/, /I8MM \(v8.6\)=1/, /^\s+2 main$/]),
+    Fixture.new("table", 0, [/0 instructions above the floor in dispatched functions, 0 in outline-atomics helpers; none anywhere else/]),
+    Fixture.new("defeat_table_branch", 1, [/unguarded: SVE\/SME=\d+ in 1 functions/, /^\s+\d+ hash_block$/]),
+    Fixture.new("defeat_table_entered", 1, [/unguarded: SVE\/SME=\d+ in 1 functions/, /^\s+\d+ hash_block$/]),
+    # The review of #30 at 3da8e16c, a1 to a3: an indirect branch anywhere in the function.
+    Fixture.new("defeat_computed_offset", 1, [/unguarded: SVE\/SME=\d+ in 1 functions/, /^\s+\d+ hash_block$/]),
+    Fixture.new("defeat_adrp_add", 1, [/unguarded: SVE\/SME=\d+ in 1 functions/, /^\s+\d+ hash_block$/]),
+    Fixture.new("defeat_literal_pointer", 1, [/unguarded: SVE\/SME=\d+ in 1 functions/, /^\s+\d+ hash_block$/]),
+  ],
+}.freeze
 
 LIST_OF_OLD_BOTTLES = {
   "x86_64" => [
@@ -79,20 +136,30 @@ def check(label, output, status, expected_status, list_of_expected_lines, list_o
   list_of_failures << label unless is_passing
 end
 
+{ "x86_64" => "*.s", "aarch64" => "arm64/*.s" }.each do |architecture, pattern|
+  list_of_unlisted = Dir.glob(File.join(HERE, pattern)).map { |source| File.basename(source, ".s") } - LIST_OF_FIXTURES.fetch(architecture).map(&:name)
+  abort "fixtures with no expectation in run_gate_tests.rb: #{list_of_unlisted.join(", ")}" unless list_of_unlisted.empty?
+end
+
+fixture_directory = File.join(work_directory, "fixtures")
+build_output, build_status = Open3.capture2e("sh", File.join(HERE, "build_fixtures.sh"), fixture_directory)
+abort "build_fixtures.sh failed:\n#{build_output}" unless build_status.success?
+LIST_OF_FIXTURES.fetch(machine).each do |fixture|
+  output, status = run_gate(objdump, floor, File.join(HERE, "fixture_dispatched.txt"), [File.join(fixture_directory, fixture.name)], reviewed: FIXTURE_REVIEWED)
+  check("fixture #{fixture.name}", output, status, fixture.expected_status, fixture.list_of_expected_lines, list_of_failures)
+end
 if machine == "x86_64"
-  fixture_directory = File.join(work_directory, "fixtures")
-  build_output, build_status = Open3.capture2e("sh", File.join(HERE, "build_fixtures.sh"), fixture_directory)
-  abort "build_fixtures.sh failed:\n#{build_output}" unless build_status.success?
-  LIST_OF_FIXTURES.each do |fixture|
-    output, status = run_gate(objdump, floor, File.join(HERE, "fixture_dispatched.txt"), [File.join(fixture_directory, fixture.name)])
-    check("fixture #{fixture.name}", output, status, fixture.expected_status, fixture.list_of_expected_lines, list_of_failures)
+  # The agent-crystal tap gates x86_64 kegs at the core2 floor, which adds only SSSE3.
+  LIST_OF_FIXTURES.fetch(machine).each do |fixture|
+    expected_status, list_of_expected_lines = fixture.at_core2 || [fixture.expected_status, fixture.list_of_expected_lines]
+    output, status = run_gate(objdump, "core2", File.join(HERE, "fixture_dispatched.txt"), [File.join(fixture_directory, fixture.name)], reviewed: FIXTURE_REVIEWED)
+    check("fixture #{fixture.name} at core2", output, status, expected_status, list_of_expected_lines, list_of_failures)
   end
-  # The agent-crystal tap gates x86_64 kegs at the core2 floor, which adds only SSSE3:
-  # every fixture must give the same result there.
-  LIST_OF_FIXTURES.each do |fixture|
-    output, status = run_gate(objdump, "core2", File.join(HERE, "fixture_dispatched.txt"), [File.join(fixture_directory, fixture.name)])
-    check("fixture #{fixture.name} at core2", output, status, fixture.expected_status, fixture.list_of_expected_lines, list_of_failures)
-  end
+else
+  # On macOS the keg check runs this control at the apple-m1 floor, where only the I8MM
+  # multiply is above it.
+  output, status = run_gate(objdump, "apple-m1", File.join(HERE, "fixture_dispatched.txt"), [File.join(fixture_directory, "defeat_unguarded")], reviewed: FIXTURE_REVIEWED)
+  check("fixture defeat_unguarded at apple-m1", output, status, 1, [/unguarded: I8MM \(v8.6\)=1 in 1 functions/], list_of_failures)
 end
 
 LIST_OF_OLD_BOTTLES.fetch(machine).each do |bottle|
@@ -115,8 +182,7 @@ end
 FileUtils.rm_rf(work_directory)
 
 if list_of_failures.empty?
-  puts "PASS: check_cpu_floor.rb passed the guarded fixture and failed every defeat fixture and old bottle" if machine == "x86_64"
-  puts "PASS: check_cpu_floor.rb failed every old bottle" unless machine == "x86_64"
+  puts "PASS: check_cpu_floor.rb passed the #{LIST_OF_FIXTURES.fetch(machine).count { |fixture| fixture.expected_status.zero? }} passing fixtures and failed every defeat fixture and old bottle on #{machine}"
 else
   puts "FAIL: #{list_of_failures.join("; ")}"
   exit 1

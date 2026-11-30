@@ -1,7 +1,31 @@
-# From amberframework/homebrew-amber_cli#28 (merge head 0bf065e5e98c9c8c7f5e66ecd06f80252a55409b). This copy adds the core2 floor.
+# From amberframework/homebrew-amber_cli#30 (head 4c20ef1f79b3a879e1765d55b36a094e20f780fc). This copy adds the core2 floor.
 #
-# Proves a binary runs on the oldest CPU its bottle serves: every instruction above that
-# floor must sit in code that picks it at run time. Floors:
+# Checks that a binary runs on the oldest CPU its bottle serves: every instruction above
+# that floor must sit in code that picks it at run time.
+#
+# Known limits. This static check is a strong filter for what compilers emit, not a proof
+# against a hand-crafted binary. The qemu runs on the oldest CPU models and the TLS probe
+# in check_bottle_cpu_baseline.rb are the second line. Each limit below has a defeat
+# fixture from the review of #30 at 3da8e16c that passes this check today:
+#   - Rule 1 follows direct calls only. A listed function between an unlisted caller and
+#     an open listed function can also be entered through its address, and that way in
+#     goes unchecked (d12_intermediary_address_taken).
+#   - Rule 1 hands contexts down a chain of listed functions for six rounds. A chain
+#     longer than that leaves its deepest edge with no context, so it is never checked
+#     (d13_long_chain).
+#   - Rule 2 counts a flag's stores only through rip-relative operands at its exact
+#     address. A store through another pointer into a structure whose address is taken
+#     (d11_offset_in_taken_struct), or through an absolute address
+#     (d10_absolute_overwrite), is not seen.
+#   - An init-flag review checks that the flag byte is stored once, by the named
+#     constant's initializer or __crystal_main, and that this function tests the needed
+#     CPUID bits. It does not check that the stored value comes from those bits
+#     (d16_init_flag_main_tests_bits).
+#   - A block that no direct branch reaches inherits the facts of the function's
+#     indirect jumps, even when it is really entered through an address taken elsewhere
+#     or by the unwinder (d18_orphan_after_indirect_jump).
+#
+# Floors:
 #
 #   x86-64    the x86-64 baseline as qemu64 models it: SSE, SSE2, SSE3 and CMPXCHG16B.
 #             Above it: SSSE3, SSE4.1, SSE4.2, POPCNT, LZCNT, BMI1, BMI2, ADX, MOVBE,
@@ -23,53 +47,60 @@
 #      never inlines one into a caller without the feature, so its code stays under its
 #      own name), a def that runs inline assembly (Beryl writes each processor path as
 #      assembly; its caller checks ProcessorFeatures before calling it), or a method of
-#      a type that keeps a processor predicate's answer in its state (RSA keys and the
-#      IFMA moduli, whose objects exist only when PublicModulus.usable_for? is true).
+#      a type that keeps a processor predicate's answer in its state.
 #      On x86-64 the list is checked against the binary too. A listed function whose
-#      code above the floor does not all pass rules 2 and 3 by itself must be reached
-#      only behind a flag. Each direct call or tail jump to it from a function not on the
-#      list must pass rule 2 in its caller, or else hand over the flag in an argument
-#      register the function branches on, and the function's code must then pass rule 2
-#      with those registers holding the flag at entry (Beryl's double_into(..., wide)
-#      gets `wide` as the flag byte, or as zero on the caller's path without the flag).
-#      Taking its address outside listed code fails, since indirect calls cannot be
-#      followed. Two kinds are not checked this way, and each is named in the output: an
-#      instance method of a type inside Beryl::Crypto or BigNum that keeps a predicate's
-#      answer in its objects (its callers have no check by design), and the reviewed
-#      exceptions of --reviewed FILE (scripts/cpu_floor_reviewed.txt).
-#   2. x86-64: every path to it passes a branch taken only when a processor flag is set. LLVM
-#      inlines Beryl's assembly into callers (the AVX2 table select is @[AlwaysInline]
-#      and lands in TLS::ClientHandshake#complete; Montgomery multiplication lands in
-#      RSA; the P-256 field code lands in __crystal_main), where function names cannot
-#      tell it from compiled code. So each such function's control-flow graph is built
-#      from its disassembly, and the instruction's block must be unreachable from the
-#      function entry once the flag-set edges are cut: the edges a conditional branch
-#      takes only when a flag is set. Such a branch is a jump on the zero flag after a
-#      compare or test of a flag byte, or of a register that holds one: loaded from it,
-#      copied, or masked with it (`andb FLAG(%rip), %al`), followed through the graph, so
-#      that a register holds the flag at a join only if it does on every path in. A
-#      constant table inside a function (Beryl keeps them after its assembly) is
-#      skipped, and the code after it is disassembled again from the branch target.
-#      The flag bytes come from the code itself:
-#        - every byte a function stores from a CPUID result it read (a register CPUID
-#          wrote, or the flags of a test on one, followed through moves, masks and
-#          shifts: `movb %sil, FLAG(%rip)`, `sete FLAG(%rip)`), and
-#        - every byte stored by the const_init of a type on the list that reads CPUID
-#          (ProcessorFeatures::HAS_AVX2 and the like).
-#      A call site without its check fails.
-#   3. x86-64: it is `xgetbv` behind the OSXSAVE check: CPUID leaf 1 is read, a branch
-#      leaves unless ECX bit 27 is set, and only fall-through reaches the xgetbv (no
-#      other branch enters between them). That shape is checked.
-#   4. Its function is named inside Beryl::Crypto or BigNum, and every unproven
-#      instruction in it uses a mnemonic of Beryl's assembly templates (the "<asm>"
-#      lines of the list): Beryl's own assembly whose check sits where this analysis
-#      cannot follow it. Each such function is named in the output. Code in any other
-#      function must pass rules 1 to 3 or 5.
-#   5. arm64: it is an LSE instruction in libgcc's outline-atomics helper
+#      code above the floor does not all pass rule 2 by itself is analyzed once for each
+#      way it is entered: every direct call or tail jump to it, from any function, listed
+#      or not, hands it the CPU facts known at the call site and the argument registers
+#      that hold a flag there (Beryl's double_into(..., wide) gets `wide` as a flag byte,
+#      or as zero on the caller's path without the flag). Its code must then pass rule 2
+#      for every caller. A listed caller is itself analyzed once for each of its own
+#      callers, so a chain of listed functions is proven from the first unlisted caller
+#      down, and a listed function between them that runs nothing above the floor is no
+#      longer trusted. Taking its address fails, since indirect calls cannot be followed.
+#      Three kinds are not proven this way, and each is named in the output: the BMI2,
+#      ADX and AVX-512 (IFMA) code in instance methods of Beryl's IFMA modulus types, which
+#      exist only when their predicate held, and of the RSA keys, which reach it only
+#      through their gated @modulus_in_digits (VEX and ymm instructions there pass only
+#      after AVX-512 has run on every path to them); and the reviewed exceptions of
+#      --reviewed FILE (scripts/cpu_floor_reviewed.txt).
+#   2. x86-64: every path to it passes branches that prove the CPUID bits its instruction
+#      class needs. Each function's control-flow graph is built from its disassembly,
+#      and a forward analysis finds the CPU facts known at each block: the facts every
+#      path into the block has proven. A conditional branch proves facts on one of its
+#      edges when it tests a CPUID result (`testl $0x100, %ebx` after leaf 7 proves BMI2
+#      on the nonzero edge; `notl %ecx; testl $0x18000000, %ecx` proves OSXSAVE and AVX
+#      on the zero edge), or a byte or word in memory whose every store is known.
+#      The facts a stored value carries come from the code that stores it: the CPUID leaf,
+#      register and bit it holds (masks and shifts followed, so `shrl $5, %ebx` without
+#      `andl $1` holds eight bits and proves nothing), the facts known where it is stored,
+#      and, for a value copied or combined from other stored values (Beryl's
+#      HAS_GALOIS_COUNTER_MODE_INSTRUCTIONS from HAS_AES_INSTRUCTIONS, the GCM
+#      VECTOR_REGISTER_BITSIZE of 0, 256 or 512), their facts. A test that a value is
+#      nonzero, or equals a constant, proves what every store of a matching value carries.
+#      Every store to the address in the binary counts, so a byte overwritten with 1
+#      elsewhere, or one whose address is taken, or one with no store at all, proves
+#      nothing. Registers that hold such a value (loaded, copied, masked or ANDed with
+#      another) are followed through the graph, and hold it at a join only if they do on
+#      every path in. Instruction classes need: SSSE3 leaf 1 ECX bit 9; SSE4.1 bit 19;
+#      SSE4.2 bit 20; POPCNT bit 23; MOVBE bit 22; AES bit 25; PCLMULQDQ bit 1; FMA bit 12
+#      and F16C bit 29 with AVX; LZCNT leaf 0x80000001 ECX bit 5; BMI1, BMI2, ADX and SHA
+#      leaf 7 EBX bits 3, 8, 19 and 29; AVX OSXSAVE and AVX (leaf 1 ECX bits 27 and 28)
+#      and XCR0 bits 1 and 2 from xgetbv; AVX2 integer instructions on 256-bit registers
+#      also leaf 7 EBX bit 5; VAES and VPCLMULQDQ on 256 or 512 bits leaf 7 ECX bits 9 and
+#      10; AVX-512 leaf 7 EBX bit 16, XCR0 bits 5 to 7, bit 31 (VL) on 128 or 256 bits and
+#      bit 21 for IFMA; xgetbv OSXSAVE. A constant table inside a function (Beryl keeps
+#      them after its assembly) is skipped, and the code after it is disassembled again
+#      from the branch target; the skipped bytes are decoded too, and an instruction
+#      above the floor in them fails the binary.
+#   3. arm64: it is an LSE instruction in libgcc's outline-atomics helper
 #      (__aarch64_<op><size>_<order>), whose body loads __aarch64_have_lse_atomics and
 #      branches on it (cbz) before the LSE instruction; that shape is checked.
+#      A constant table inside an arm64 function (Beryl's SHA round constants) is dropped
+#      as data only when the register an `adr` points at it is used for nothing but loads
+#      and nothing branches into it (without_arm_tables).
 #
-# usage: ruby scripts/check_cpu_floor.rb --floor FLOOR [--objdump OBJDUMP] [--dispatched FILE]... [--reviewed FILE] BINARY...
+# usage: ruby scripts/check_cpu_floor.rb --floor FLOOR [--objdump OBJDUMP] [--dispatched FILE]... [--reviewed FILE] [--list-call-edges] BINARY...
 require "open3"
 require "set"
 
@@ -83,11 +114,45 @@ X86_SETS = {
   "BMI2" => %w[bzhi bzhil bzhiq mulx mulxl mulxq pdep pdepl pdepq pext pextl pextq rorx rorxl rorxq sarx sarxl sarxq shlx shlxl shlxq shrx shrxl shrxq],
   "MOVBE" => %w[movbe movbew movbel movbeq],
   "ADX" => %w[adcx adcxl adcxq adox adoxl adoxq],
-  "AES/PCLMUL" => %w[aesenc aesenclast aesdec aesdeclast aesimc aeskeygenassist pclmulqdq pclmullqlqdq pclmulhqlqdq pclmullqhqdq pclmulhqhqdq],
+  "AES" => %w[aesenc aesenclast aesdec aesdeclast aesimc aeskeygenassist],
+  "PCLMUL" => %w[pclmulqdq pclmullqlqdq pclmulhqlqdq pclmullqhqdq pclmulhqhqdq],
   "SHA" => %w[sha1rnds4 sha1nexte sha1msg1 sha1msg2 sha256rnds2 sha256msg1 sha256msg2],
-  "RDRAND/RDSEED" => %w[rdrand rdrandl rdrandq rdseed rdseedl rdseedq],
+  "RDRAND" => %w[rdrand rdrandw rdrandl rdrandq],
+  "RDSEED" => %w[rdseed rdseedw rdseedl rdseedq],
   "XSAVE" => %w[xgetbv xsave xsaveopt xsavec xrstor],
 }.each_with_object({}) { |(set, list), by_mnemonic| list.each { |mnemonic| by_mnemonic[mnemonic] = set } }
+
+# The CPU facts each instruction class needs, as LEAF.REGISTER.BIT (leaf 7 is subleaf 0)
+# or xcr0.BIT (XCR0 from xgetbv with ECX 0).
+AVX_STATE = %w[1.ecx.27 1.ecx.28 xcr0.1 xcr0.2].freeze
+AVX512_STATE = (AVX_STATE + %w[xcr0.5 xcr0.6 xcr0.7 7.ebx.16]).freeze
+AVX_IMPLIES = Set["1.ecx.0", "1.ecx.9", "1.ecx.19", "1.ecx.20", "1.ecx.23"].freeze
+X86_REQUIREMENTS = {
+  "SSSE3" => %w[1.ecx.9], "SSE4.1" => %w[1.ecx.19], "SSE4.2" => %w[1.ecx.20], "POPCNT" => %w[1.ecx.23],
+  "LZCNT" => %w[0x80000001.ecx.5], "BMI1" => %w[7.ebx.3], "BMI2" => %w[7.ebx.8], "MOVBE" => %w[1.ecx.22],
+  "ADX" => %w[7.ebx.19], "AES" => %w[1.ecx.25], "PCLMUL" => %w[1.ecx.1], "SHA" => %w[7.ebx.29],
+  "RDRAND" => %w[1.ecx.30], "RDSEED" => %w[7.ebx.18], "XSAVE" => %w[1.ecx.27],
+  "AVX (VEX)" => AVX_STATE, "AVX/AVX2 (ymm)" => AVX_STATE, "FMA" => AVX_STATE + %w[1.ecx.12],
+  "F16C" => AVX_STATE + %w[1.ecx.29], "AVX-512" => AVX512_STATE,
+}.freeze
+# VEX instructions that AVX2 added on 128-bit registers too.
+AVX2_ONLY_MNEMONIC = /\Av(?:pbroadcast|pblendd|psllv|psrlv|psrav|pmaskmov|gather|pgather|broadcasti128|inserti128|extracti128|perm2i128|permq|permd\b)/
+# Leaves whose answer depends on the subleaf in ECX.
+LEAVES_WITH_SUBLEAVES = [4, 7, 0xb, 0xd, 0xf, 0x10, 0x12, 0x14, 0x17, 0x18, 0x1d, 0x1e, 0x1f, 0x20, 0x23, 0x24].freeze
+
+# The IFMA moduli (PublicModulus, PrimePair) are built only after PublicModulus.usable_for?
+# holds, and the RSA keys reach that code only through their optional @modulus_in_digits,
+# which is set the same way. So instance methods of these types run their BMI2, ADX and
+# AVX-512 (IFMA) code, which a floor build gets only from Beryl's inline assembly, with
+# no check at the call site. Those three classes pass named, and no other class does.
+# A VEX or ymm instruction in such a method passes only where an AVX-512 instruction has
+# already run on every path to it (object_state_remaining): a CPU that ran it has AVX and
+# AVX2. Compiler-vectorized AVX or AVX2 anywhere else in these methods still fails.
+OBJECT_STATE_TYPE = /\A_?\*(?:(?:Crystal|Grant|AssetPipeline|Shards)::)?Beryl::Crypto::V1::(?:RivestShamirAdleman::(?:PrivateKey|PublicKey)|MontgomeryMultiplicationWithIntegerFusedMultiplyAdd::(?:PrimePair|PublicModulus))#/
+OBJECT_STATE_SETS = Set["BMI2", "ADX", "AVX-512"].freeze
+OBJECT_STATE_AFTER_AVX512_SETS = Set["AVX (VEX)", "AVX/AVX2 (ymm)"].freeze
+# The namespaces Beryl and Grant are vendored under; a reviewed symbol matches each copy.
+VENDORED_PREFIX = "(?:(?:Crystal|Grant|AssetPipeline|Shards)::)?".freeze
 
 ARM_RULES = [
   ["LSE atomics (v8.1)", /\A(ldadd|ldclr|ldeor|ldset|ldsmax|ldsmin|ldumax|ldumin|stadd|stclr|steor|stset|swp|casp?)(a|l|al)?(b|h)?\z/],
@@ -117,6 +182,7 @@ floor = nil
 objdump = "objdump"
 list_of_dispatched_files = []
 reviewed_file = nil
+is_listing_call_edges = false
 list_of_binaries = []
 list_of_arguments = ARGV.dup
 until list_of_arguments.empty?
@@ -126,10 +192,14 @@ until list_of_arguments.empty?
   when "--objdump" then objdump = list_of_arguments.shift
   when "--dispatched" then list_of_dispatched_files << list_of_arguments.shift
   when "--reviewed" then reviewed_file = list_of_arguments.shift
+  when "--list-call-edges" then is_listing_call_edges = true
   else list_of_binaries << argument
   end
 end
-abort "usage: check_cpu_floor.rb --floor x86-64|core2|armv8.0|apple-m1 [--objdump OBJDUMP] [--dispatched FILE]... [--reviewed FILE] BINARY..." unless %w[x86-64 core2 armv8.0 apple-m1].include?(floor) && !list_of_binaries.empty?
+abort "usage: check_cpu_floor.rb --floor x86-64|core2|armv8.0|apple-m1 [--objdump OBJDUMP] [--dispatched FILE]... [--reviewed FILE] [--list-call-edges] BINARY..." unless %w[x86-64 core2 armv8.0 apple-m1].include?(floor) && !list_of_binaries.empty?
+
+# The x86 instruction sets the floor runs although qemu64 does not: core2 adds SSSE3.
+SET_OF_SETS_AT_FLOOR = (floor == "core2" ? Set["SSSE3"] : Set.new).freeze
 
 # "TYPE SEP NAME" lines from list_dispatched_functions.rb, as symbol patterns. A Crystal
 # symbol is *TYPE::name<args>:return for a class method and *TYPE#name<args>:return for
@@ -158,36 +228,66 @@ end
 list_of_all_lines = list_of_dispatched_files.flat_map do |path|
   File.readlines(path).map(&:chomp).reject { |line| line.strip.empty? || line.start_with?("#") }
 end
-set_of_assembly_mnemonics = list_of_all_lines.select { |line| line.start_with?("<asm> ") }.map { |line| line.split(" ", 2).last }.to_set
+# "<asm> MNEMONIC" lines name the mnemonics of Beryl's assembly templates; the gate no
+# longer passes code by its mnemonics, so they are read and ignored.
 list_of_dispatched_lines = list_of_all_lines.reject { |line| line.start_with?("<asm> ") }
 list_of_exact_types = list_of_dispatched_lines.map { |line| line.split(" ", 3).first }.reject { |type_name| type_name.include?("*") || type_name == "<top>" }.uniq
 list_of_dispatched_patterns = list_of_dispatched_lines.map { |line| dispatched_pattern(line) } + list_of_exact_types.map { |type_name| const_init_pattern(type_name) }
-# Types that keep a processor predicate's answer in their objects ("TYPE # *" lines).
-list_of_state_patterns = list_of_dispatched_lines.select { |line| line.end_with?(" # *") }.map { |line| dispatched_pattern(line) }
-# Reviewed exceptions to the call-site proof (--reviewed FILE): "KIND SYMBOL SETS -- reason".
+
+# A reviewed symbol, matched from the start of the function's symbol, in each vendored copy.
+def reviewed_symbol_pattern(symbol)
+  /\A_?\*#{VENDORED_PREFIX}#{Regexp.escape(symbol)}/
+end
+
+# Reviewed exceptions to the call-site proof (--reviewed FILE):
+#   init-flag SYMBOL SETS FLAG -- reason
+#   known-defect SYMBOL SETS -- reason
 list_of_reviewed = (reviewed_file ? File.readlines(reviewed_file) : []).map(&:strip).reject { |line| line.empty? || line.start_with?("#") }.map do |line|
   fields, reason = line.split(" -- ", 2)
-  kind, symbol, sets = fields.split(" ", 3)
+  kind, symbol, sets, flag = fields.split(" ")
   abort "#{reviewed_file}: unknown kind #{kind}" unless %w[init-flag known-defect].include?(kind)
-  { kind: kind, symbol: symbol, sets: sets.to_s.split(",").map(&:strip).to_set, reason: reason.to_s.strip }
+  abort "#{reviewed_file}: an init-flag line names its flag constant (TYPE::NAME) after its sets" if kind == "init-flag" && flag.to_s.empty?
+  list_of_sets = sets.to_s.split(",").map(&:strip)
+  list_of_sets.each { |set| abort "#{reviewed_file}: unknown instruction set #{set}" unless X86_REQUIREMENTS.key?(set) }
+  { kind: kind, symbol: symbol, pattern: reviewed_symbol_pattern(symbol), sets: list_of_sets.to_set, flag: flag, reason: reason.to_s.strip }
 end
-# Types that read CPUID: their constants are the processor flags branches test.
-list_of_flag_types = list_of_dispatched_lines.select { |line| line.end_with?(" processor_identification") }.map { |line| line.split(" ", 3).first }.uniq
-list_of_flag_patterns = list_of_flag_types.map { |type_name| const_init_pattern(type_name) }
 
 def x86_set_of(instruction)
   mnemonic, operands = instruction.mnemonic, instruction.operands
   return nil if mnemonic.start_with?("tzcnt")
 
   set = X86_SETS[mnemonic]
-  return set if set
+  return (SET_OF_SETS_AT_FLOOR.include?(set) ? nil : set) if set
   return nil unless mnemonic.start_with?("v") && !%w[verr verw].include?(mnemonic)
-  return "AVX-512" if operands.match?(/%zmm|%k[0-7]\b|\{/)
+  return "AVX-512" if operands.match?(/%zmm|%k[0-7]\b|\{|%[xy]mm(?:1[6-9]|2[0-9]|3[01])\b/) || mnemonic.start_with?("vpmadd52")
   return "FMA" if mnemonic.match?(/\Avfn?m(add|sub)/)
   return "F16C" if mnemonic.match?(/\Avcvt(ph2ps|ps2ph)\z/)
   return "AVX/AVX2 (ymm)" if operands.include?("%ymm")
 
   "AVX (VEX)"
+end
+
+# The CPU facts the x86 instruction (of *set*) needs before it runs.
+def x86_requirement_of(instruction, set)
+  mnemonic, operands = instruction.mnemonic, instruction.operands
+  list_of_facts = X86_REQUIREMENTS.fetch(set).dup
+  list_of_facts << "1.ecx.26" if set == "XSAVE" && mnemonic != "xgetbv"
+  if mnemonic.start_with?("v")
+    is_wide = operands.match?(/%[yz]mm/)
+    list_of_facts << "7.ebx.5" if set == "AVX/AVX2 (ymm)" && mnemonic.match?(/\Avp(?!ermil)|\Av(?:inserti128|extracti128|perm2i128|broadcasti128|gather|movntdqa)/)
+    list_of_facts << "7.ebx.5" if mnemonic.match?(AVX2_ONLY_MNEMONIC)
+    if mnemonic.start_with?("vaes")
+      list_of_facts << "1.ecx.25"
+      list_of_facts << "7.ecx.9" if is_wide
+    end
+    if mnemonic.start_with?("vpclmul")
+      list_of_facts << "1.ecx.1"
+      list_of_facts << "7.ecx.10" if is_wide
+    end
+    list_of_facts << "7.ebx.21" if mnemonic.start_with?("vpmadd52")
+    list_of_facts << "7.ebx.31" if set == "AVX-512" && !operands.include?("%zmm")
+  end
+  list_of_facts.to_set
 end
 
 def arm_set_of(instruction, floor)
@@ -208,21 +308,30 @@ def parse_disassembly(disassembly)
     if (match = line.match(FUNCTION_HEADER))
       list_of_functions << [match[1], [], line[/\A[0-9a-f]+/].to_i(16)]
     elsif (match = line.match(INSTRUCTION_LINE)) && !list_of_functions.empty?
-      list_of_functions.last[1] << Instruction.new(match[1].to_i(16), match[2], match[3].strip)
+      # llvm-objdump's annotations (`# imm = 0x200`, `# zmm13 = mem[...]`) are dropped, so
+      # the only comment left is the address a rip-relative operand names.
+      list_of_functions.last[1] << Instruction.new(match[1].to_i(16), match[2], match[3].sub(/\s*#[^#<]*=[^#]*/, "").strip)
+    elsif (match = line.match(/\A\s+(#\s*(?:0x)?[0-9a-f]+\s*<.*)\z/)) && !list_of_functions.empty? && !list_of_functions.last[1].empty?
+      # llvm-objdump puts the address note on its own line after an annotation.
+      list_of_functions.last[1].last.operands += " #{match[1]}"
     end
   end
   list_of_functions
 end
 
+# Constant tables whose bytes decode to instructions above the floor: [function, table
+# address, count]. Each fails the binary.
+$list_of_hidden_tables = []
+
 def read_functions(objdump, path, is_x86 = false)
   disassembly, status = Open3.capture2(objdump, "-d", "--no-show-raw-insn", path)
   abort "objdump failed on #{path}" unless status.success?
   list_of_functions = parse_disassembly(disassembly)
-  return list_of_functions.map { |name, list_of_instructions, _| [name, list_of_instructions] } unless is_x86
+  return without_arm_tables(list_of_functions) unless is_x86
 
   list_of_functions.each_with_index.map do |(name, list_of_instructions, start), position|
     finish = list_of_functions[position + 1] ? list_of_functions[position + 1][2] : nil
-    [name, resynchronized(objdump, path, list_of_instructions, start, finish)]
+    [name, resynchronized(objdump, path, name, list_of_instructions, start, finish)]
   end
 end
 
@@ -234,23 +343,46 @@ end
 # address a `lea` in the function points to before the target) up to the target are
 # dropped as data. A table that does not follow an unconditional jump or return, or
 # that no `lea` points to, keeps its decoded bytes, which then count as instructions.
-def resynchronized(objdump, path, list_of_instructions, start, finish)
-  8.times do
+# The dropped bytes are decoded first: if they hold an instruction above the floor, the
+# table is not dropped and the binary fails, since code can be hidden that way and
+# reached through an indirect call.
+def resynchronized(objdump, path, name, list_of_instructions, start, finish)
+  16.times do
     break if list_of_instructions.empty? || finish.nil?
 
     set_of_addresses = list_of_instructions.map(&:address).to_set
-    list_of_lost_targets = list_of_instructions.map { |instruction| instruction.mnemonic.start_with?("j") ? branch_target(instruction) : nil }
-                                               .compact.select { |target| target > start && target < finish && !set_of_addresses.include?(target) }
-    break if list_of_lost_targets.empty?
+    # [branch address, target] for each branch whose target is not an instruction start.
+    list_of_lost_branches = list_of_instructions.map { |instruction| instruction.mnemonic.start_with?("j") ? [instruction.address, branch_target(instruction)] : nil }
+                                                .compact.select { |_, target| target && target > start && target < finish && !set_of_addresses.include?(target) }
+    break if list_of_lost_branches.empty?
 
-    lost_target = list_of_lost_targets.min
-    table = list_of_instructions.map { |instruction| instruction.mnemonic.start_with?("lea") ? instruction.operands[ADDRESS_NOTE, 1]&.to_i(16) : nil }
-                                .compact.select { |address| address < lost_target && address > start }.max
-    break unless table
+    list_of_table_addresses = list_of_instructions.map { |instruction| instruction.mnemonic.start_with?("lea") ? instruction.operands[ADDRESS_NOTE, 1]&.to_i(16) : nil }.compact.uniq
+    # The first lost target with a table before it that follows an unconditional jump or
+    # return, branched to from code before the table; a lost target with none is left.
+    lost_target, table, before_table = list_of_lost_branches.uniq.sort_by { |branch, target| [target, branch] }.lazy.map do |branch, target|
+      candidate = list_of_table_addresses.select { |address| address < target && address > start }.max
+      # Only a branch from the code before the table counts: the table's own bytes,
+      # decoded as instructions, branch anywhere.
+      next nil unless candidate && branch < candidate
 
-    before_table = list_of_instructions.select { |instruction| instruction.address < table }
-    break unless before_table.last && before_table.last.mnemonic.match?(/\A(?:jmpq?|retq?|ud2|int3|nop[a-z]*)\z/) &&
-                 before_table.reverse.find { |instruction| !instruction.mnemonic.start_with?("nop") && instruction.mnemonic != "int3" }&.mnemonic&.match?(/\A(?:jmpq?|retq?|ud2)\z/)
+      candidate_before = list_of_instructions.select { |instruction| instruction.address < candidate }
+      is_after_flow_end = candidate_before.last && candidate_before.last.mnemonic.match?(/\A(?:jmpq?|retq?|ud2|int3|nop[a-z]*)\z/) &&
+                          candidate_before.reverse.find { |instruction| !instruction.mnemonic.start_with?("nop") && instruction.mnemonic != "int3" }&.mnemonic&.match?(/\A(?:jmpq?|retq?|ud2)\z/)
+      is_after_flow_end ? [target, candidate, candidate_before] : nil
+    end.reject(&:nil?).first
+    break unless lost_target
+
+    # The table decoded from its own start, so code placed there is seen as it would run.
+    table_disassembly, table_status = Open3.capture2(objdump, "-d", "--no-show-raw-insn", "--start-address=0x#{table.to_s(16)}",
+                                                     "--stop-address=0x#{lost_target.to_s(16)}", path)
+    break unless table_status.success?
+
+    hidden_count = (parse_disassembly(table_disassembly).flat_map { |_, list, _| list } +
+                    list_of_instructions.select { |instruction| instruction.address >= table && instruction.address < lost_target }).count { |instruction| x86_set_of(instruction) }
+    if hidden_count > 0
+      $list_of_hidden_tables << [name, table, hidden_count]
+      break
+    end
 
     disassembly, status = Open3.capture2(objdump, "-d", "--no-show-raw-insn", "--start-address=0x#{lost_target.to_s(16)}",
                                          "--stop-address=0x#{finish.to_s(16)}", path)
@@ -258,18 +390,149 @@ def resynchronized(objdump, path, list_of_instructions, start, finish)
 
     list_of_instructions = before_table + parse_disassembly(disassembly).flat_map { |_, list, _| list }
   end
+  without_aligned_tables(objdump, path, name, list_of_instructions, start, finish)
+end
+
+ARM_BRANCH = /\A(?:b|bl|b\.[a-z]+|cbn?z|tbn?z)\z/
+ARM_ENDS_FLOW = /\A(?:b|br|ret|retaa|retab|brk|udf)\z/
+ARM_INDIRECT_BRANCH = /\Ab(?:l)?r(?:aaz?|abz?)?\z/
+ARM_CODE_ADDRESS = /(?:\A|,\s*)(?:0x)?([0-9a-f]+)\s*<.*>\s*\z/
+
+# The address a direct arm64 branch, cbz or tbz names, or nil.
+def arm_branch_target(instruction)
+  return nil unless instruction.mnemonic.match?(ARM_BRANCH)
+
+  instruction.operands[ARM_CODE_ADDRESS, 1]&.to_i(16)
+end
+
+# Beryl's arm64 assembly keeps constant tables (SHA round constants) inside its functions
+# too: after an unconditional `b` or `ret`, read through a register set by `adr`. The
+# instructions are 4 bytes each, so the code after a table decodes in step, but the
+# table's own bytes decode to junk, much of it SVE. A region is dropped as data when all
+# of these hold:
+#   - the function has no indirect branch (`br`, `blr` or their pointer-authenticated
+#     forms) outside the region, so no computed address can run the bytes;
+#   - it starts at the address an `adr` in the same function names, right after an
+#     unconditional `b`, `br` or `ret`;
+#   - it runs up to the first address the code before it branches to past its start, or
+#     to the end of the function;
+#   - no branch in the binary lands inside it, and no instruction outside that `adr`
+#     names an address inside it;
+#   - every use of the `adr` register, up to the table, is the base of a load
+#     (`ldr q28, [x12, #0x10]`), so the bytes are only ever read as data, never run.
+# The decoded bytes are not checked for instructions above the floor, since constants
+# decode to SVE at random; the load-only rule is what shows they cannot run.
+def without_arm_tables(list_of_functions)
+  # [source, named address] for every instruction that names a code address.
+  list_of_references = list_of_functions.flat_map do |_, list_of_instructions, _|
+    list_of_instructions.map do |instruction|
+      target = instruction.operands[ARM_CODE_ADDRESS, 1]
+      target ? [instruction.address, target.to_i(16)] : nil
+    end.compact
+  end
+
+  list_of_functions.each_with_index.map do |(name, list_of_instructions, start), position|
+    finish = list_of_functions[position + 1] ? list_of_functions[position + 1][2] : nil
+    next [name, list_of_instructions] if finish.nil?
+
+    list_of_instructions.select { |instruction| instruction.mnemonic == "adr" }.each do |adr|
+      register, table = adr.operands[/\A(x\d+)/, 1], adr.operands[ARM_CODE_ADDRESS, 1]&.to_i(16)
+      next unless register && table && table > adr.address && table < finish
+
+      before_table = list_of_instructions.select { |instruction| instruction.address < table }
+      next unless before_table.last && before_table.last.address == table - 4 && before_table.last.mnemonic.match?(ARM_ENDS_FLOW)
+
+      anchor = before_table.map { |instruction| arm_branch_target(instruction) }.compact.select { |target| target > table && target < finish }.min || finish
+      # References from the table's own bytes, decoded as junk, do not count.
+      next if list_of_instructions.any? { |instruction| (instruction.address < table || instruction.address >= anchor) && instruction.mnemonic.match?(ARM_INDIRECT_BRANCH) }
+      next if list_of_references.any? do |source, address|
+        next false if source == adr.address || (source >= table && source < anchor)
+
+        address >= table && address < anchor
+      end
+
+      register_family = register[1..-1]
+      is_load_only = before_table.select { |instruction| instruction.address > adr.address }.all? do |instruction|
+        mentions = instruction.operands.scan(/\b[xw]#{register_family}\b/).size
+        next true if mentions.zero?
+
+        instruction.mnemonic.start_with?("ld") && instruction.operands.scan(/\[x#{register_family}\b/).size == mentions &&
+          !instruction.operands.match?(/\[x#{register_family}[^\]]*\]!|\[x#{register_family}\],/)
+      end
+      next unless is_load_only
+
+      list_of_instructions = list_of_instructions.reject { |instruction| instruction.address >= table && instruction.address < anchor }
+    end
+    [name, list_of_instructions]
+  end
+end
+
+# A table whose bytes happen to decode in step with the code after it leaves no lost
+# branch target, so it is found by its reference instead: an address the function reads
+# rip-relative (`lea TABLE(%rip)`, `vpaddd TABLE(%rip), ...`) that follows an unconditional
+# jump or return, up to the first address the code before it branches to. Nothing outside
+# may branch into the bytes in between, and they must hold no instruction above the floor.
+def without_aligned_tables(objdump, path, name, list_of_instructions, start, finish)
+  return list_of_instructions if finish.nil?
+
+  list_of_references = list_of_instructions.map { |instruction| instruction.operands.include?("(%rip)") || instruction.mnemonic.start_with?("lea") ? instruction.operands[ADDRESS_NOTE, 1]&.to_i(16) : nil }
+                                           .compact.select { |address| address > start && address < finish }.uniq.sort
+  list_of_references.each do |table|
+    before_table = list_of_instructions.select { |instruction| instruction.address < table }
+    last_code = before_table.reverse.find { |instruction| !instruction.mnemonic.start_with?("nop") && instruction.mnemonic != "int3" }
+    next unless last_code && last_code.mnemonic.match?(/\A(?:jmpq?|retq?|ud2)\z/)
+
+    list_of_anchors = before_table.map { |instruction| instruction.mnemonic.start_with?("j") ? branch_target(instruction) : nil }.compact.select { |target| target > table }
+    anchor = list_of_anchors.min
+    next unless anchor && anchor < finish
+
+    list_of_table_instructions = list_of_instructions.select { |instruction| instruction.address >= table && instruction.address < anchor }
+    next if list_of_table_instructions.empty?
+
+    is_entered = list_of_instructions.any? do |instruction|
+      next false if instruction.address >= table && instruction.address < anchor
+
+      target = instruction.mnemonic.start_with?("j") || instruction.mnemonic.start_with?("call") ? branch_target(instruction) : nil
+      target && target >= table && target < anchor
+    end
+    next if is_entered
+
+    hidden_count = list_of_table_instructions.count { |instruction| x86_set_of(instruction) }
+    if hidden_count > 0
+      $list_of_hidden_tables << [name, table, hidden_count]
+      next
+    end
+
+    after_table = list_of_instructions.select { |instruction| instruction.address >= anchor }
+    unless after_table.first && after_table.first.address == anchor
+      disassembly, status = Open3.capture2(objdump, "-d", "--no-show-raw-insn", "--start-address=0x#{anchor.to_s(16)}",
+                                           "--stop-address=0x#{finish.to_s(16)}", path)
+      next unless status.success?
+
+      after_table = parse_disassembly(disassembly).flat_map { |_, list, _| list }
+    end
+    list_of_instructions = before_table + after_table
+  end
   list_of_instructions
 end
 
-# The addresses of the processor flag bytes: those the processor-flag constants'
-# const_init functions store to, and those any function stores from a CPUID result.
-def flag_addresses(list_of_functions, list_of_flag_patterns)
-  set_of_addresses = list_of_functions.select { |name, _| list_of_flag_patterns.any? { |pattern| name.match?(pattern) } }.flat_map do |_, list_of_instructions|
-    list_of_instructions.select { |instruction| instruction.mnemonic.start_with?("mov") && instruction.operands.match?(/,\s*-?(?:0x)?[0-9a-f]*\(%rip\)/) }
-                        .map { |instruction| instruction.operands[ADDRESS_NOTE, 1]&.to_i(16) }.compact
-  end.to_set
-  list_of_functions.each { |_, list_of_instructions| set_of_addresses.merge(cpuid_flag_addresses(list_of_instructions)) }
-  set_of_addresses
+# The address ranges of the binary's zero-initialized sections (.bss), from objdump -h:
+# llvm-objdump marks them BSS; GNU objdump lists ALLOC without CONTENTS.
+def zero_initialized_ranges(objdump, path)
+  output, status = Open3.capture2(objdump, "-h", path)
+  return [] unless status.success?
+
+  list_of_ranges = []
+  list_of_lines = output.lines
+  list_of_lines.each_with_index do |line, index|
+    match = line.chomp.match(/\A\s*\d+\s+(\S+)\s+([0-9a-f]+)\s+([0-9a-f]+)\b(.*)\z/)
+    next unless match && !match[1].start_with?(".tbss")
+
+    flags = match[4].to_s + (list_of_lines[index + 1] || "")
+    is_zero = match[4].to_s.include?("BSS") || (flags.include?("ALLOC") && !flags.include?("CONTENTS") && match[4].to_s !~ /TEXT|DATA/)
+    list_of_ranges << (match[3].to_i(16)...(match[3].to_i(16) + match[2].to_i(16))) if is_zero
+  end
+  list_of_ranges
 end
 
 # The register an operand names, by family: %al, %ax, %eax and %rax are all "ax";
@@ -279,6 +542,17 @@ def register_family(operand)
   when /\Ar(\d+)[bwd]?\z/ then "r#{Regexp.last_match(1)}"
   when /\A[re]?([abcd])[xlh]\z/ then "#{Regexp.last_match(1)}x"
   when /\A[re]?(si|di|bp|sp)l?\z/ then Regexp.last_match(1)
+  end
+end
+
+# The width in bits of a general register operand, or nil (%ah and the like count as nil:
+# they are the second byte).
+def register_width(operand)
+  case operand.strip.delete_prefix("%")
+  when /\Ar\d+b\z/, /\A[abcd]l\z/, /\A(?:sil|dil|bpl|spl)\z/ then 8
+  when /\Ar\d+w\z/, /\A[abcd]x\z/, /\A(?:si|di|bp|sp)\z/ then 16
+  when /\Ar\d+d\z/, /\Ae(?:[abcd]x|si|di|bp|sp)\z/ then 32
+  when /\Ar\d+\z/, /\Ar(?:[abcd]x|si|di|bp|sp)\z/ then 64
   end
 end
 
@@ -293,128 +567,24 @@ def rip_relative_address(instruction, operand)
   instruction.operands[ADDRESS_NOTE, 1]&.to_i(16)
 end
 
-# The addresses a function stores a CPUID result to. From each `cpuid`, the four
-# registers it writes are followed forward along the straight-line code (up to the next
-# call, return, unconditional jump or cpuid, at most 40 instructions): a move, mask,
-# shift or other operation with a followed register as a source passes it on to its
-# destination, a write from anything else drops the destination, and a test or compare
-# of a followed register makes the flags followed until the next flag-setting
-# instruction. A rip-relative store of a followed register, or a `setCC` of followed
-# flags into a rip-relative byte, is a processor flag byte. `xgetbv` writes processor
-# state too, so its EAX and EDX are followed as well.
-def cpuid_flag_addresses(list_of_instructions)
-  set_of_addresses = Set.new
-  list_of_instructions.each_with_index do |instruction, index|
-    next unless instruction.mnemonic == "cpuid"
-
-    set_of_followed = Set["ax", "bx", "cx", "dx"]
-    is_flags_followed = false
-    (list_of_instructions[(index + 1), 40] || []).each do |following|
-      mnemonic = following.mnemonic
-      break if mnemonic.match?(/\A(?:call|ret|jmp|cpuid)/)
-      next if mnemonic.match?(CONDITIONAL_BRANCH) || mnemonic.start_with?("nop")
-
-      list_of_operands = operands_of(following)
-      list_of_sources = list_of_operands[0...-1]
-      destination = list_of_operands.last
-      is_source_followed = list_of_sources.any? { |operand| set_of_followed.include?(register_family(operand)) }
-      destination_family = destination && register_family(destination)
-      is_destination_followed = destination_family && set_of_followed.include?(destination_family)
-      if mnemonic == "xgetbv"
-        set_of_followed << "ax" << "dx"
-      elsif mnemonic.match?(/\Aset[a-z]+\z/)
-        if (address = destination && rip_relative_address(following, destination))
-          set_of_addresses << address if is_flags_followed
-        elsif destination_family
-          is_flags_followed ? set_of_followed << destination_family : set_of_followed.delete(destination_family)
-        end
-      elsif mnemonic.match?(/\A(?:test|cmp|bt)[a-z]*\z/)
-        is_flags_followed = is_source_followed || !!is_destination_followed
-      elsif mnemonic.match?(/\Amov/)
-        if (address = destination && rip_relative_address(following, destination))
-          set_of_addresses << address if is_source_followed
-        elsif destination_family
-          is_source_followed ? set_of_followed << destination_family : set_of_followed.delete(destination_family)
-        end
-      elsif mnemonic.match?(/\Axor[bwlq]?\z/) && list_of_sources.size == 1 && destination_family && register_family(list_of_sources.first) == destination_family
-        set_of_followed.delete(destination_family)
-        is_flags_followed = false
-      elsif mnemonic.match?(/\A(?:and|or|xor|shr|shl|sar|sal|ror|rol|not|neg|add|sub|inc|dec)[bwlq]?\z/)
-        is_result_followed = is_source_followed || !!is_destination_followed
-        if destination_family
-          is_result_followed ? set_of_followed << destination_family : set_of_followed.delete(destination_family)
-        end
-        is_flags_followed = is_result_followed unless mnemonic.start_with?("not")
-      else
-        set_of_followed.delete(destination_family) if destination_family
-        is_flags_followed = false
-      end
-    end
+# The width in bytes of the memory operand of *instruction*: from its size suffix
+# (llvm-objdump writes movb, cmpl; both write movzbl), or from its register operand as
+# GNU objdump prints it without a suffix. nil when unknown.
+def memory_width(instruction, list_of_operands)
+  mnemonic = instruction.mnemonic
+  return 1 if mnemonic.match?(/\Aset[a-z]+\z/)
+  return (Regexp.last_match(1) == "b" ? 1 : 2) if mnemonic =~ /\Amov[zs]([bw])[wlq]\z/
+  return 4 if mnemonic == "movslq"
+  if mnemonic =~ /\A(?:mov|cmp|test|and|or|xor|add|sub|inc|dec|not|neg|adc|sbb|xchg|bt|bts|btr|btc|shl|shr|sar|sal|rol|ror|xadd|cmpxchg)([bwlq])\z/
+    return { "b" => 1, "w" => 2, "l" => 4, "q" => 8 }[Regexp.last_match(1)]
   end
-  set_of_addresses
-end
+  register = list_of_operands.find { |operand| register_width(operand) }
+  return register_width(register) / 8 if register
+  return 64 if instruction.operands.include?("%zmm")
+  return 32 if instruction.operands.include?("%ymm")
+  return 16 if instruction.operands.include?("%xmm")
 
-# The addresses every direct branch, call or jump in *list_of_instructions* targets.
-def branch_target_addresses(list_of_instructions)
-  list_of_instructions.map { |instruction| instruction.mnemonic.start_with?("j") ? branch_target(instruction) : nil }.compact.to_set
-end
-
-# Whether the conditional branch at *index* leaves unless CPUID leaf 1 reported OSXSAVE
-# (ECX bit 27), so that its fall-through runs only with OSXSAVE set. Shapes:
-#   cpuid; notl %ecx; testl $MASK, %ecx; jne    (MASK includes bit 27)
-#   cpuid; testl $0x8000000, %ecx; je
-#   cpuid; btl $0x1b, %ecx; jae
-# with `movl $0x1, %eax` just before the cpuid, and nothing else writing ECX between.
-def osxsave_branch?(list_of_instructions, index)
-  branch = list_of_instructions[index]
-  test = list_of_instructions[index - 1]
-  return false unless test && index >= 3
-
-  test_operands = test.operands.sub(/\s*#.*\z/, "")
-  mask = test_operands[/\A\$((?:0x)?[0-9a-f]+),\s*%ecx\z/, 1]
-  return false unless mask
-
-  mask = mask.start_with?("0x") ? mask.to_i(16) : mask.to_i
-  is_inverted = list_of_instructions[index - 2].mnemonic.match?(/\Anotl?\z/) && list_of_instructions[index - 2].operands == "%ecx"
-  cpuid_index = is_inverted ? index - 3 : index - 2
-  return false unless list_of_instructions[cpuid_index]&.mnemonic == "cpuid"
-
-  leaf = list_of_instructions[[cpuid_index - 3, 0].max...cpuid_index].reverse.find { |instruction| instruction.operands.end_with?("%eax") }
-  return false unless leaf && leaf.mnemonic.match?(/\Amovl?\z/) && leaf.operands.sub(/\s*#.*\z/, "").match?(/\A\$0x1,\s*%eax\z/)
-
-  osxsave = 1 << 27
-  case test.mnemonic
-  when "testl", "test"
-    if is_inverted
-      %w[jne jnz].include?(branch.mnemonic) && (mask & osxsave) != 0
-    else
-      %w[je jz].include?(branch.mnemonic) && mask == osxsave
-    end
-  when "btl", "bt"
-    !is_inverted && mask == 27 && %w[jae jnb jnc].include?(branch.mnemonic)
-  else
-    false
-  end
-end
-
-# Whether the `xgetbv` at *index* runs only behind the OSXSAVE check: walking back
-# along the straight-line code, an OSXSAVE branch comes before any unconditional
-# jump, call or return, and no branch in the function enters the code in between.
-def osxsave_checked?(list_of_instructions, index, set_of_branch_targets)
-  (index - 1).downto([index - 24, 0].max) do |position|
-    instruction = list_of_instructions[position]
-    return false if set_of_branch_targets.include?(list_of_instructions[position + 1].address)
-    return false if instruction.mnemonic.match?(/\A(?:call|ret|jmp|ud2|hlt)/)
-    return true if instruction.mnemonic.match?(CONDITIONAL_BRANCH) && osxsave_branch?(list_of_instructions, position)
-  end
-  false
-end
-
-# Rule 4's names: a function whose own type path (the part of the symbol before its
-# arguments) lies inside Beryl::Crypto or BigNum.
-def beryl_or_big_num_function?(name)
-  owner = name.sub(/\A_?\*/, "")[/\A[^<(#~]*/]
-  owner.match?(/(?:\A|::)(?:Beryl::Crypto|BigNum)(?:::|\z)/)
+  nil
 end
 
 def branch_target(instruction)
@@ -422,177 +592,468 @@ def branch_target(instruction)
   target && target.to_i(16)
 end
 
-# --- Processor-flag dataflow, for rule 2 -------------------------------------------------
-# A register "holds a flag" when its value can be nonzero only if a processor flag byte
-# is set: a byte load of a flag (`movzbl FLAG(%rip), %eax`), a copy of such a register,
-# an `and` with one (`andb FLAG(%rip), %al` after `setge %al`), or zero (`xorl %ecx,
-# %ecx`: a Bool argument passed as false on the path without the flag). :full means the whole
-# register holds it, :byte only its low byte (after `movb FLAG(%rip), %al`, the upper
-# bits are left from before).
-LOW_BYTE_REGISTER = /\A%(?:[abcd]l|sil|dil|bpl|spl|r\d+b)\z/
+# The addresses every direct branch, call or jump in *list_of_instructions* targets.
+def branch_target_addresses(list_of_instructions)
+  list_of_instructions.map { |instruction| instruction.mnemonic.start_with?("j") ? branch_target(instruction) : nil }.compact.to_set
+end
+
+def width_mask(bits)
+  (1 << bits) - 1
+end
+
+def bit_count(value)
+  value.to_s(2).count("1")
+end
+
+def parse_immediate(text, bits)
+  value = text.start_with?("-") ? -Integer(text.delete_prefix("-")) : Integer(text)
+  value & width_mask(bits)
+rescue ArgumentError
+  nil
+end
+
+# --- CPU facts, for rule 2 -------------------------------------------------------------
+# A fact set holds atoms:
+#   [:cpu, "7.ebx.5"]                      a CPUID (or XCR0) bit known to be set;
+#   [:mem, ADDRESS, BYTES, :nz, MASK]      the value stored at ADDRESS has a bit of MASK set;
+#   [:mem, ADDRESS, BYTES, :eq|:ne, VALUE] it equals (or not) VALUE;
+#   [:never]                               the path cannot run (a zero tested nonzero).
+# A memory atom stands for the facts every store of a matching value carries, worked out
+# from the stores themselves (FactEngine#cpu_facts).
+#
+# A register value is one of:
+#   [:const, VALUE]
+#   [:bits, SOURCE, SHIFT, MASK, INVERTED]  (SOURCE >> SHIFT) & MASK, of ~SOURCE when
+#        INVERTED; SOURCE is [:cpuid, LEAF, REGISTER], [:xcr0] or [:mem, ADDRESS, BYTES]
+#   [:lin, BITS, MULTIPLIER, ADDEND]        BITS * MULTIPLIER + ADDEND (`shll $8; addl
+#        $0x100` after loading a flag byte: Beryl's VECTOR_REGISTER_BITSIZE)
+#   [:nz, ATOMS]                            any value; nonzero only when ATOMS hold
+#   [:alt, [[VALUE, ATOMS], ...]]           one of the values, each where its atoms hold
+#        (a join of paths that set the register differently keeps each path's value)
+MAX_ALTERNATIVES = 8
+NEVER = [:never].freeze
+EMPTY_FACTS = Set.new.freeze
 CALLER_SAVED = %w[ax cx dx si di r8 r9 r10 r11].freeze
 ARGUMENT_REGISTERS = %w[di si dx cx r8 r9].freeze
-# Instructions that leave EFLAGS as they are: moves, branches, `set`/`cmov`, stack pushes
-# and pops, and the vector instructions (SSE, AVX) other than the compares and tests
-# that write EFLAGS (comis, ucomis, ptest, testp).
-KEEPS_FLAGS = /\A(?:j[a-z]+|mov[a-z0-9]*|lea[lq]?|push[a-z]*|pop[lqw]?|nop[a-z]*|set[a-z]+|cmov[a-z]+|xchg[a-z]*|bswap[lq]?|prefetch[a-z0-9]*|endbr(?:32|64)|vzero(?:upper|all))\z|\Av?(?:mov|xorp|andp|andnp|orp|addp|adds|subp|subs|mulp|muls|divp|divs|sqrt|maxp|minp|shufp|unpck|cvt|pxor|pand|pandn|por|padd|psub|pmul|pmadd|psll|psrl|psra|pshuf|punpck|pack|pcmpeq|pcmpgt|pinsr|pextr|pbroadcast|broadcast|perm|insert|extract|blend|pblend|palignr|pavg|pmin|pmax|pabs|psign|phadd|phsub|aes|pclmul|sha|prol|pror|pternlog|pmovzx|pmovsx)/
+# Instructions that leave EFLAGS as they are.
+KEEPS_FLAGS = /\A(?:j[a-z]+|mov[a-z0-9]*|lea[lq]?|push[a-z]*|pop[lqw]?|nop[a-z]*|set[a-z]+|cmov[a-z]+|xchg[a-z]*|bswap[lq]?|prefetch[a-z0-9]*|endbr(?:32|64)|vzero(?:upper|all)|not[bwlq]?|cpuid|xgetbv)\z|\Av?(?:mov|xorp|andp|andnp|orp|addp|adds|subp|subs|mulp|muls|divp|divs|sqrt|maxp|minp|shufp|unpck|cvt|pxor|pand|pandn|por|padd|psub|pmul|pmadd|psll|psrl|psra|pshuf|punpck|pack|pcmpeq|pcmpgt|pinsr|pextr|pbroadcast|broadcast|perm|insert|extract|blend|pblend|palignr|pavg|pmin|pmax|pabs|psign|phadd|phsub|aes|pclmul|sha|prol|pror|pternlog|pmovzx|pmovsx)/
 IMPLICIT_WRITES = {
   "cpuid" => %w[ax bx cx dx], "xgetbv" => %w[ax dx], "rdtsc" => %w[ax dx], "rdtscp" => %w[ax cx dx],
   "cltq" => %w[ax], "cwtl" => %w[ax], "cqto" => %w[dx], "cltd" => %w[dx], "syscall" => %w[ax cx r11],
 }.freeze
 
-# Whether *instruction* reads or writes one byte of memory: a `b` size suffix (llvm-objdump
-# writes `movb`, `cmpb`, `andb`; both write `movzbl`), or, as GNU objdump prints it
-# without a suffix, a one-byte register operand (`and 0x10(%rip),%al`).
-def byte_sized?(instruction)
-  instruction.mnemonic.match?(/\A(?:movb|movzb[wlq]|movsb[wlq]|andb|cmpb|testb|orb)\z/) ||
-    (instruction.mnemonic.match?(/\A(?:mov|and|cmp|test|or)\z/) && operands_of(instruction).any? { |operand| operand.match?(LOW_BYTE_REGISTER) })
+def cpu_key(source, bit)
+  source.first == :xcr0 ? "xcr0.#{bit}" : "#{source[1]}.#{source[2]}.#{bit}"
 end
 
-def flag_operand?(instruction, operand, set_of_flag_addresses)
-  byte_sized?(instruction) && set_of_flag_addresses.include?(rip_relative_address(instruction, operand))
+def cpu_source?(source)
+  source.first == :cpuid || source.first == :xcr0
 end
 
-# Whether *operand* is a register that holds a flag in *state* at the operand's width.
-def flag_register?(operand, state)
+# The atoms that hold whenever *value* is nonzero.
+def nonzero_atoms(value)
+  return EMPTY_FACTS if value.nil?
+
+  case value.first
+  when :const then value[1].zero? ? Set[NEVER] : EMPTY_FACTS
+  when :nz then value[1]
+  when :lin then value[3].zero? && !value[2].zero? ? nonzero_atoms(value[1]) : EMPTY_FACTS
+  when :alt
+    list_of_sides = value[1].map { |alternative, atoms| (inner = nonzero_atoms(alternative)).include?(NEVER) ? nil : inner | atoms }.compact
+    list_of_sides.empty? ? Set[NEVER] : list_of_sides.reduce { |left, right| left & right }
+  when :bits
+    _, source, shift, mask, is_inverted = value
+    return Set[NEVER] if mask.zero?
+    return EMPTY_FACTS if is_inverted
+
+    if cpu_source?(source)
+      bit_count(mask) == 1 ? Set[[:cpu, cpu_key(source, mask.bit_length - 1 + shift)]] : EMPTY_FACTS
+    else
+      Set[[:mem, source[1], source[2], :nz, (mask << shift) & width_mask(8 * source[2])]]
+    end
+  else EMPTY_FACTS
+  end
+end
+
+# The atoms that hold whenever *value* equals *constant* (:eq) or differs from it (:ne),
+# or nil when it cannot.
+def comparison_atoms(value, predicate, constant)
+  return EMPTY_FACTS if value.nil?
+
+  case value.first
+  when :const then (value[1] == constant) == (predicate == :eq) ? EMPTY_FACTS : nil
+  when :alt
+    list_of_sides = value[1].map { |alternative, atoms| (inner = comparison_atoms(alternative, predicate, constant)) && inner | atoms }.compact
+    list_of_sides.empty? ? nil : list_of_sides.reduce { |left, right| left & right }
+  when :bits
+    _, source, shift, mask, is_inverted = value
+    if predicate == :ne && constant.zero?
+      nonzero_atoms(value)
+    elsif !is_inverted && !cpu_source?(source) && shift.zero? && mask == width_mask(8 * source[2])
+      Set[[:mem, source[1], source[2], predicate, constant]]
+    elsif predicate == :ne && constant.zero?
+      nonzero_atoms(value)
+    elsif predicate == :eq && !is_inverted && cpu_source?(source) && bit_count(mask) == 1
+      constant == mask ? nonzero_atoms(value) : (constant.zero? ? EMPTY_FACTS : nil)
+    else
+      EMPTY_FACTS
+    end
+  when :lin
+    _, bits, multiplier, addend = value
+    return EMPTY_FACTS if multiplier.zero?
+    return (predicate == :eq ? nil : EMPTY_FACTS) unless ((constant - addend) % multiplier).zero?
+
+    comparison_atoms(bits, predicate, (constant - addend) / multiplier)
+  when :nz then (predicate == :ne) == constant.zero? ? value[1] : EMPTY_FACTS
+  else EMPTY_FACTS
+  end
+end
+
+# Applies *operation* to each alternative of *value*, or to the value itself.
+def mapped(value)
+  return nil if value.nil?
+  return yield(value) unless value.first == :alt
+
+  alternatives(value[1].map { |alternative, atoms| [yield(alternative), atoms] })
+end
+
+# Builds an :alt value: equal values merged (their atoms intersected), a value nothing
+# is known of drops the whole, and too many fall back to what nonzero implies.
+def alternatives(list_of_pairs)
+  by_value = {}
+  list_of_pairs.each do |value, atoms|
+    return nil if value.nil?
+
+    if value.first == :alt
+      value[1].each { |inner, inner_atoms| by_value[inner] = by_value.key?(inner) ? by_value[inner] & (inner_atoms | atoms) : inner_atoms | atoms }
+    else
+      by_value[value] = by_value.key?(value) ? by_value[value] & atoms : atoms
+    end
+  end
+  return by_value.keys.first if by_value.size == 1
+  if by_value.size > MAX_ALTERNATIVES
+    atoms = nonzero_atoms([:alt, by_value.to_a])
+    return atoms.empty? ? nil : [:nz, atoms]
+  end
+
+  [:alt, by_value.to_a.sort_by { |value, _| value.inspect }]
+end
+
+def truncated(value, bits)
+  mapped(value) do |inner|
+    case inner.first
+    when :const then [:const, inner[1] & width_mask(bits)]
+    when :bits then [:bits, inner[1], inner[2], inner[3] & width_mask(bits), inner[4]]
+    else inner
+    end
+  end
+end
+
+def and_values(left, right)
+  return left if left && left == right
+
+  left, right = right, left if left && left.first == :const && !(right && right.first == :const)
+  if right && right.first == :const && left && left.first == :alt
+    return mapped(left) { |inner| and_values(inner, right) }
+  end
+  if left && left.first == :const && right && right.first == :const
+    return [:const, left[1] & right[1]]
+  end
+  return [:const, 0] if (left && left.first == :const && left[1].zero?) || (right && right.first == :const && right[1].zero?)
+  if right && right.first == :const && left && left.first == :bits
+    return [:bits, left[1], left[2], left[3] & right[1], left[4]]
+  end
+  return left if right && right.first == :const && left && left.first == :nz
+
+  atoms = nonzero_atoms(left) | nonzero_atoms(right)
+  atoms.empty? ? nil : [:nz, atoms]
+end
+
+def shifted_left(value, count)
+  mapped(value) do |inner|
+    case inner.first
+    when :const then [:const, (inner[1] << count) & width_mask(64)]
+    when :bits then inner[4] ? nil : [:lin, inner, 1 << count, 0]
+    when :lin then [:lin, inner[1], inner[2] << count, inner[3] << count]
+    end
+  end
+end
+
+def shifted_right(value, count)
+  mapped(value) do |inner|
+    case inner.first
+    when :const then [:const, inner[1] >> count]
+    when :bits then [:bits, inner[1], inner[2] + count, inner[3] >> count, inner[4]]
+    end
+  end
+end
+
+def added(value, constant)
+  mapped(value) do |inner|
+    case inner.first
+    when :const then [:const, (inner[1] + constant) & width_mask(64)]
+    when :bits then inner[4] ? nil : [:lin, inner, 1, constant]
+    when :lin then [:lin, inner[1], inner[2], inner[3] + constant]
+    end
+  end
+end
+
+# The flags a test of *value* (an AND result) leaves, for a *bits*-wide operation:
+# :zf0 (result nonzero), :zf1 (zero), :sf1 (top bit set) map to the atoms each implies,
+# and :tested lists the CPUID bits it read.
+def test_flags(value, bits)
+  flags = { zf0: nonzero_atoms(value) }
+  if value && value.first == :bits && cpu_source?(value[1])
+    _, source, shift, mask, is_inverted = value
+    list_of_bits = (0...64).select { |bit| mask[bit] == 1 }.map { |bit| bit + shift }
+    flags[:tested] = list_of_bits.map { |bit| cpu_key(source, bit) }
+    if is_inverted
+      flags[:zf0] = EMPTY_FACTS
+      flags[:zf1] = list_of_bits.map { |bit| [:cpu, cpu_key(source, bit)] }.to_set unless list_of_bits.empty?
+    elsif mask[bits - 1] == 1 && bits - 1 + shift < 32
+      flags[:sf1] = Set[[:cpu, cpu_key(source, bits - 1 + shift)]]
+    end
+  end
+  flags
+end
+
+def read_register(registers, operand)
   family = register_family(operand)
-  width = family && state[family]
-  width == :full || (width == :byte && operand.match?(LOW_BYTE_REGISTER))
+  width = register_width(operand)
+  return nil unless family && width
+
+  entry = registers[family]
+  return nil unless entry && entry[1] >= width
+
+  truncated(entry[0], width)
 end
 
-# Applies *instruction* to *state* (register family => :full or :byte) and returns the
-# condition its flags now carry: :zero_means_set (ZF set only if the flag is set),
-# :nonzero_means_set, nil for none, or :kept when the instruction leaves the flags alone.
-def step_flag_state(instruction, state, set_of_flag_addresses)
+def write_register(registers, operand, value)
+  family = register_family(operand)
+  return unless family
+
+  width = register_width(operand)
+  if width.nil? || value.nil?
+    registers.delete(family)
+  else
+    registers[family] = [truncated(value, width), width >= 32 ? 64 : width]
+  end
+end
+
+def read_operand(registers, instruction, operand, bytes)
+  if (immediate = operand[/\A\$(-?(?:0x)?[0-9a-f]+)\z/, 1])
+    value = parse_immediate(immediate, 8 * (bytes || 8))
+    return value && [:const, value]
+  end
+  return read_register(registers, operand) if operand.start_with?("%")
+
+  address = rip_relative_address(instruction, operand)
+  return nil unless address && bytes && bytes <= 8
+
+  [:bits, [:mem, address, bytes], 0, width_mask(8 * bytes), false]
+end
+
+# The atoms a condition code implies, from the flags left by the last flag-setting
+# instruction; nil when they say nothing.
+def condition_atoms(flags, condition)
+  return nil unless flags
+
+  case condition
+  when "e", "z" then flags[:zf1]
+  when "ne", "nz" then flags[:zf0]
+  when "b", "c", "nae" then flags[:cf1]
+  when "ae", "nb", "nc" then flags[:cf0]
+  when "s" then flags[:sf1]
+  when "ns" then flags[:sf0]
+  end
+end
+
+OPPOSITE_CONDITION = {
+  "e" => "ne", "z" => "nz", "ne" => "e", "nz" => "z", "b" => "ae", "c" => "nc", "nae" => "ae",
+  "ae" => "b", "nb" => "b", "nc" => "c", "s" => "ns", "ns" => "s",
+}.freeze
+
+# Applies *instruction* to *registers* (family => [value, valid bits]) and returns the
+# flags it leaves: a hash (see test_flags), :kept when it leaves them alone, or nil.
+def step_facts(instruction, registers, tested_keys = nil)
   mnemonic = instruction.mnemonic
   list_of_operands = operands_of(instruction)
   source = list_of_operands.size >= 2 ? list_of_operands[-2] : nil
   destination = list_of_operands.last
-  destination_family = destination && register_family(destination)
-  is_source_flag = source && (flag_register?(source, state) || flag_operand?(instruction, source, set_of_flag_addresses))
-  is_destination_flag = destination && (flag_register?(destination, state) || flag_operand?(instruction, destination, set_of_flag_addresses))
+  bytes = memory_width(instruction, list_of_operands)
+  operation_bits = destination && register_width(destination) || (bytes ? 8 * bytes : 64)
+  flags = nil
   case mnemonic
-  when /\Atest[bwlq]?\z/
-    return is_source_flag || is_destination_flag ? :nonzero_means_set : nil
-  when /\Acmp[bwlq]?\z/
-    immediate = source && source[/\A\$(-?(?:0x)?[0-9a-f]+)\z/, 1]
-    return nil unless immediate && is_destination_flag
-
-    return immediate.match?(/\A-?(?:0x)?0+\z/) ? :nonzero_means_set : :zero_means_set
-  when /\Amov(?:[bwlq]|z[bw][wlq]|s[bw][wlq]|slq)?\z/
-    if destination_family
-      if source && flag_register?(source, state)
-        state[destination_family] = mnemonic.match?(/\Amovz/) || (state[register_family(source)] == :full && !destination.match?(LOW_BYTE_REGISTER)) ? :full : :byte
-      elsif source && flag_operand?(instruction, source, set_of_flag_addresses)
-        state[destination_family] = mnemonic.start_with?("movz") ? :full : :byte
-      elsif source && source.match?(/\A\$0x0\z/)
-        state[destination_family] = destination.match?(LOW_BYTE_REGISTER) || destination.match?(/\A%(?:[abcd]x|si|di|bp|sp|r\d+w)\z/) ? :byte : :full
-      else
-        state.delete(destination_family)
-      end
+  when /\Amov[bwlq]?\z/, "movabsq", "movabs"
+    if destination && destination.start_with?("%")
+      write_register(registers, destination, source && read_operand(registers, instruction, source, bytes))
     end
     return :kept
-  when /\Aand[bwlq]?\z/
-    if destination_family
-      if is_destination_flag
-        nil # an and only clears bits, so the register still holds the flag
-      elsif is_source_flag
-        is_full = source.start_with?("%") && state[register_family(source)] == :full && !destination.match?(LOW_BYTE_REGISTER)
-        state[destination_family] = is_full ? :full : :byte
-      else
-        state.delete(destination_family)
-      end
-      return flag_register?(destination, state) ? :nonzero_means_set : nil
+  when /\Amov[zs][bw][wlq]\z/, "movslq"
+    value = source && read_operand(registers, instruction, source, bytes)
+    value = (value && value.first == :const) ? value : (value && [:nz, nonzero_atoms(value)]) if mnemonic.start_with?("movs") && value
+    write_register(registers, destination, value) if destination
+    return :kept
+  when /\Aset([a-z]+)\z/
+    # The caller passes the flags of the instruction before; see FactAnalysis.
+    return :kept
+  when /\Axor[bwlq]?\z/
+    if source && destination && register_family(source) && register_family(source) == register_family(destination)
+      write_register(registers, destination, [:const, 0])
+      return {}
     end
-    return is_source_flag || is_destination_flag ? :nonzero_means_set : nil
-  when /\Axor[lq]?\z/
-    if destination_family && register_family(source.to_s) == destination_family
-      state[destination_family] = :full
+    if source && read_operand(registers, instruction, source, bytes) == [:const, 0]
       return nil
     end
+    write_register(registers, destination, nil) if destination
+    return nil
+  when /\Aand[bwlq]?\z/
+    result = and_values(read_operand(registers, instruction, destination, bytes), read_operand(registers, instruction, source, bytes))
+    write_register(registers, destination, result) if destination.start_with?("%")
+    flags = test_flags(result, operation_bits)
+  when /\Atest[bwlq]?\z/
+    left = read_operand(registers, instruction, destination, bytes)
+    right = source == destination ? left : read_operand(registers, instruction, source, bytes)
+    flags = test_flags(and_values(left, right), operation_bits)
+  when /\Acmp[bwlq]?\z/
+    immediate = source && source[/\A\$(-?(?:0x)?[0-9a-f]+)\z/, 1]
+    value = destination && read_operand(registers, instruction, destination, bytes)
+    flags = {}
+    constant = immediate && parse_immediate(immediate, operation_bits)
+    if constant && value
+      flags[:zf1] = comparison_atoms(value, :eq, constant) || Set[NEVER]
+      flags[:zf0] = comparison_atoms(value, :ne, constant) || Set[NEVER]
+    end
+  when /\Abt[wlq]?\z/
+    immediate = source && source[/\A\$((?:0x)?[0-9a-f]+)\z/, 1]
+    value = destination && read_operand(registers, instruction, destination, bytes)
+    flags = {}
+    if immediate && value
+      bit_value = and_values(value, [:const, 1 << Integer(immediate)])
+      flags[:cf1] = nonzero_atoms(bit_value)
+      flags[:tested] = test_flags(bit_value, 64)[:tested]
+    end
+  when /\Ashr[bwlq]?\z/
+    count = list_of_operands.size == 1 ? 1 : (source.to_s[/\A\$((?:0x)?[0-9a-f]+)\z/, 1] && Integer(source[/\A\$((?:0x)?[0-9a-f]+)\z/, 1]))
+    value = read_operand(registers, instruction, destination, bytes)
+    result = count && value ? shifted_right(value, count) : nil
+    write_register(registers, destination, result) if destination.start_with?("%")
+    flags = result ? test_flags(result, operation_bits) : nil
+  when /\A(?:shl|sal)[bwlq]?\z/
+    count = list_of_operands.size == 1 ? 1 : (source.to_s[/\A\$((?:0x)?[0-9a-f]+)\z/, 1] && Integer(source[/\A\$((?:0x)?[0-9a-f]+)\z/, 1]))
+    value = read_operand(registers, instruction, destination, bytes)
+    result = count && value ? truncated(shifted_left(value, count), operation_bits) : nil
+    write_register(registers, destination, result) if destination.start_with?("%")
+    return nil
+  when /\A(?:add|sub)[bwlq]?\z/
+    immediate = source && source[/\A\$(-?(?:0x)?[0-9a-f]+)\z/, 1]
+    value = read_operand(registers, instruction, destination, bytes)
+    constant = immediate && parse_immediate(immediate, 64)
+    constant = immediate.start_with?("-") ? -Integer(immediate.delete_prefix("-")) : Integer(immediate) if immediate
+    constant = -constant if constant && mnemonic.start_with?("sub")
+    result = constant && value ? truncated(added(value, constant), operation_bits) : nil
+    write_register(registers, destination, result) if destination.start_with?("%")
+    return nil
+  when /\Anot[bwlq]?\z/
+    value = read_operand(registers, instruction, destination, bytes)
+    result = nil
+    if value && value.first == :const
+      result = [:const, ~value[1] & width_mask(operation_bits)]
+    elsif value && value.first == :bits && value[2].zero? && value[3] == width_mask([operation_bits, 32].min)
+      result = [:bits, value[1], 0, value[3], !value[4]]
+    end
+    write_register(registers, destination, result) if destination.start_with?("%")
+    return :kept
+  when /\Aor[bwlq]?\z/
+    left = read_operand(registers, instruction, destination, bytes)
+    right = read_operand(registers, instruction, source, bytes)
+    result = right == [:const, 0] ? left : (left == [:const, 0] ? right : nil)
+    write_register(registers, destination, result) if destination.start_with?("%")
+    return nil
+  when "cpuid"
+    leaf = registers["ax"] && registers["ax"][1] >= 32 && registers["ax"][0] && registers["ax"][0].first == :const ? registers["ax"][0][1] & 0xffff_ffff : nil
+    subleaf = registers["cx"] && registers["cx"][1] >= 32 && registers["cx"][0] && registers["cx"][0].first == :const ? registers["cx"][0][1] & 0xffff_ffff : nil
+    leaf_name = nil
+    if leaf
+      if LEAVES_WITH_SUBLEAVES.include?(leaf)
+        leaf_name = subleaf.zero? ? leaf.to_s : "#{leaf}:#{subleaf}" if subleaf
+      else
+        leaf_name = leaf >= 0x8000_0000 ? format("0x%x", leaf) : leaf.to_s
+      end
+    end
+    %w[ax bx cx dx].each do |family|
+      registers[family] = leaf_name ? [[:bits, [:cpuid, leaf_name, "e#{family}"], 0, 0xffff_ffff, false], 64] : nil
+      registers.delete(family) unless leaf_name
+    end
+    return :kept
+  when "xgetbv"
+    is_zero_index = registers["cx"] && registers["cx"][1] >= 32 && registers["cx"][0] == [:const, 0]
+    registers.delete("dx")
+    if is_zero_index
+      registers["ax"] = [[:bits, [:xcr0], 0, 0xffff_ffff, false], 64]
+    else
+      registers.delete("ax")
+    end
+    return :kept
   when /\Acall/
-    CALLER_SAVED.each { |family| state.delete(family) }
+    CALLER_SAVED.each { |family| registers.delete(family) }
     return nil
   when /\Apush/
     return :kept
   end
-  (IMPLICIT_WRITES[mnemonic] || []).each { |family| state.delete(family) }
+  tested_keys&.merge(flags[:tested]) if flags && flags[:tested]
+  return flags if flags
+
+  (IMPLICIT_WRITES[mnemonic] || []).each { |family| registers.delete(family) }
   # Anything else may write any register it names (mulx and xchg write two).
   list_of_operands.each do |operand|
     family = register_family(operand)
-    state.delete(family) if family && !mnemonic.match?(/\A(?:bt[wlq]?|cmp[bwlq]?|test[bwlq]?)\z/)
+    registers.delete(family) if family && !mnemonic.match?(/\A(?:bt[wlq]?|cmp[bwlq]?|test[bwlq]?)\z/)
   end
-  %w[ax dx].each { |family| state.delete(family) } if mnemonic.match?(/\A(?:i?mul|i?div)[bwlq]?\z/) && list_of_operands.size == 1
-  %w[cx si di].each { |family| state.delete(family) } if mnemonic.match?(/\A(?:movs|stos|scas|cmps|lods)/)
+  %w[ax dx].each { |family| registers.delete(family) } if mnemonic.match?(/\A(?:i?mul|i?div)[bwlq]?\z/) && list_of_operands.size == 1
+  %w[cx si di].each { |family| registers.delete(family) } if mnemonic.match?(/\A(?:movs|stos|scas|cmps|lods)/)
   mnemonic.match?(KEEPS_FLAGS) ? :kept : nil
 end
 
-# The flag-set edges of a function: [block, successor] pairs where a conditional branch
-# goes to *successor* only when a processor flag is set. A forward must-analysis over
-# the control-flow graph finds which registers hold a flag at each block's entry (a
-# register holds one at a join only if it does on every incoming edge; roots start with
-# none).
-def flag_edges(list_of_instructions, list_of_starts, list_of_successors, list_of_roots, index_by_address, block_of_index, set_of_flag_addresses, entry_state)
-  finish_of = ->(block) { (list_of_starts[block + 1] || list_of_instructions.size) - 1 }
-  list_of_entry_states = Array.new(list_of_starts.size)
-  list_of_roots.each { |block| list_of_entry_states[block] = block.zero? ? entry_state.dup : {} }
-  list_of_pending = list_of_roots.dup
-  set_of_pending = Set.new(list_of_pending)
-  list_of_exit_conditions = Array.new(list_of_starts.size)
-  until list_of_pending.empty?
-    block = list_of_pending.shift
-    set_of_pending.delete(block)
-    state = list_of_entry_states[block].dup
-    condition = nil
-    (list_of_starts[block]..finish_of.call(block)).each do |index|
-      result = step_flag_state(list_of_instructions[index], state, set_of_flag_addresses)
-      condition = result unless result == :kept
+# Steps one instruction with the flags carried in: a setCC writes the value its condition
+# gives. Returns the flags after it.
+def step_with_flags(instruction, registers, flags, tested_keys = nil)
+  if (condition = instruction.mnemonic[/\Aset([a-z]+)\z/, 1])
+    list_of_operands = operands_of(instruction)
+    destination = list_of_operands.last
+    if destination && destination.start_with?("%")
+      atoms = condition_atoms(flags, condition)
+      value = atoms ? (atoms.include?(NEVER) ? [:const, 0] : [:nz, atoms]) : nil
+      value = nil if value && value.first == :nz && value[1].empty?
+      write_register(registers, destination, value)
     end
-    list_of_exit_conditions[block] = condition
-    list_of_successors[block].each do |successor|
-      entry = list_of_entry_states[successor]
-      merged = entry.nil? ? state.dup : entry.select { |family, width| state[family] == width }
-      next if entry == merged && !entry.nil?
-
-      list_of_entry_states[successor] = merged
-      next if set_of_pending.include?(successor)
-
-      set_of_pending << successor
-      list_of_pending << successor
-    end
+    return flags
   end
-  set_of_flag_edges = Set.new
-  list_of_starts.each_index do |block|
-    condition = list_of_exit_conditions[block]
-    next unless condition
-
-    branch = list_of_instructions[finish_of.call(block)]
-    next unless %w[je jz jne jnz].include?(branch.mnemonic)
-
-    target_index = index_by_address[branch_target(branch)]
-    next unless target_index
-
-    target_block = block_of_index[target_index]
-    fall_through_block = block + 1
-    next if target_block == fall_through_block
-
-    is_jump_when_zero = %w[je jz].include?(branch.mnemonic)
-    set_of_flag_edges << [block, is_jump_when_zero == (condition == :zero_means_set) ? target_block : fall_through_block]
-  end
-  [set_of_flag_edges, list_of_entry_states]
+  result = step_facts(instruction, registers, tested_keys)
+  result == :kept ? flags : result
 end
 
-FlagAnalysis = Struct.new(:set_of_guarded_indices, :list_of_starts, :block_of_index, :list_of_entry_states)
+# Merges register states at a join, each side with the facts its path proved: a register
+# keeps a value both sides agree on; otherwise it holds both values, each with its path's
+# facts (Beryl's `xorl %esi, %esi` on the paths without a feature, the feature bit on the
+# one with it), so a store or a test after the join sees which value came with which facts.
+def merged_registers(left, left_atoms, right, right_atoms)
+  merged = {}
+  left.each do |family, (value, bits)|
+    other = right[family]
+    next unless other
 
-# The indices of the instructions in *list_of_instructions* (one function) that run only
-# after a branch taken when a processor flag is set.
-def guarded_indices(list_of_instructions, set_of_flag_addresses, entry_state = {})
-  flag_analysis(list_of_instructions, set_of_flag_addresses, entry_state).set_of_guarded_indices
+    width = [bits, other[1]].min
+    merged_value = value == other[0] ? value : alternatives([[value, left_atoms], [other[0], right_atoms]])
+    merged[family] = [merged_value, width] if merged_value
+  end
+  merged
 end
 
-# The flag analysis of one function: its guarded instructions, and what each block
-# starts with (*entry_state*: the registers that hold a flag when the function is entered).
-def flag_analysis(list_of_instructions, set_of_flag_addresses, entry_state = {})
+# One function's analysis: the facts and registers each block starts with.
+FactAnalysis = Struct.new(:list_of_instructions, :list_of_starts, :block_of_index, :list_of_entry_states, :set_of_tested_keys, :list_of_successors, :list_of_roots)
+
+def fact_analysis(list_of_instructions, entry_atoms = EMPTY_FACTS, entry_registers = {})
   index_by_address = {}
   list_of_instructions.each_with_index { |instruction, index| index_by_address[instruction.address] = index }
   # Basic blocks: a leader is the entry, a branch target, or the instruction after a branch.
@@ -610,108 +1071,311 @@ def flag_analysis(list_of_instructions, set_of_flag_addresses, entry_state = {})
     finish = (list_of_starts[block + 1] || list_of_instructions.size) - 1
     (start..finish).each { |index| block_of_index[index] = block }
   end
+  finish_of = ->(block) { (list_of_starts[block + 1] || list_of_instructions.size) - 1 }
+  # Successors as [block, condition taken to get there] (nil for fall-through and jumps).
   list_of_successors = Array.new(list_of_starts.size) { [] }
-  list_of_starts.each_with_index do |start, block|
-    finish = (list_of_starts[block + 1] || list_of_instructions.size) - 1
-    last = list_of_instructions[finish]
+  list_of_starts.each_index do |block|
+    last = list_of_instructions[finish_of.call(block)]
     target = branch_target(last)
     target_block = target && index_by_address[target] ? block_of_index[index_by_address[target]] : nil
     if last.mnemonic.match?(CONDITIONAL_BRANCH)
-      list_of_successors[block] << target_block if target_block
-      list_of_successors[block] << block + 1 if block + 1 < list_of_starts.size
+      condition = last.mnemonic.delete_prefix("j")
+      list_of_successors[block] << [target_block, condition] if target_block
+      list_of_successors[block] << [block + 1, OPPOSITE_CONDITION[condition] || :other] if block + 1 < list_of_starts.size
     elsif last.mnemonic.match?(UNCONDITIONAL_BRANCH)
-      list_of_successors[block] << target_block if target_block
+      list_of_successors[block] << [target_block, nil] if target_block
     elsif !last.mnemonic.match?(ENDS_FLOW) && block + 1 < list_of_starts.size
-      list_of_successors[block] << block + 1
+      list_of_successors[block] << [block + 1, nil]
     end
   end
   # A block no direct branch or fall-through reaches is a jump-table target. Each indirect
   # jump (`jmp *...`) in the function may lead to any of them, so they get an edge from
   # every indirect jump. With no indirect jump in the function, they are roots: entered
-  # from somewhere unknown, so unguarded.
+  # from somewhere unknown, with no facts.
   list_of_has_predecessor = Array.new(list_of_starts.size, false)
-  list_of_successors.each { |successors| successors.each { |successor| list_of_has_predecessor[successor] = true } }
-  # An orphan made only of nops is alignment padding after a jump; it never runs.
+  list_of_successors.each { |successors| successors.each { |successor, _| list_of_has_predecessor[successor] = true } }
   is_padding = lambda do |block|
-    list_of_instructions[list_of_starts[block]...(list_of_starts[block + 1] || list_of_instructions.size)].all? { |instruction| instruction.mnemonic.start_with?("nop") }
+    list_of_instructions[list_of_starts[block]..finish_of.call(block)].all? { |instruction| instruction.mnemonic.start_with?("nop") }
   end
   list_of_orphans = (1...list_of_starts.size).reject { |block| list_of_has_predecessor[block] || is_padding.call(block) }
   list_of_indirect_jumps = list_of_starts.each_index.select do |block|
-    last = list_of_instructions[(list_of_starts[block + 1] || list_of_instructions.size) - 1]
+    last = list_of_instructions[finish_of.call(block)]
     last.mnemonic.match?(UNCONDITIONAL_BRANCH) && last.operands.start_with?("*")
   end
   list_of_roots = [0]
   if list_of_indirect_jumps.empty?
     list_of_roots += list_of_orphans
   else
-    list_of_indirect_jumps.each { |block| list_of_successors[block] += list_of_orphans }
+    list_of_indirect_jumps.each { |block| list_of_successors[block] += list_of_orphans.map { |orphan| [orphan, nil] } }
   end
-  set_of_flag_edges, list_of_entry_states = flag_edges(list_of_instructions, list_of_starts, list_of_successors, list_of_roots, index_by_address, block_of_index, set_of_flag_addresses, entry_state)
-  # A block is guarded when a root reaches it, but not once every flag-set edge is cut:
-  # every path to it then passes a branch taken only with the flag set.
-  reachable = lambda do |is_cutting|
-    set_of_seen = Set.new(list_of_roots)
-    list_of_pending = list_of_roots.dup
-    until list_of_pending.empty?
-      block = list_of_pending.pop
-      list_of_successors[block].each do |successor|
-        next if is_cutting && set_of_flag_edges.include?([block, successor])
-        next if set_of_seen.include?(successor)
 
-        set_of_seen << successor
-        list_of_pending << successor
+  set_of_tested_keys = Set.new
+  list_of_entry_states = Array.new(list_of_starts.size)
+  list_of_roots.each { |block| list_of_entry_states[block] = block.zero? ? [entry_atoms, entry_registers.dup] : [EMPTY_FACTS, {}] }
+  list_of_pending = list_of_roots.dup
+  set_of_pending = Set.new(list_of_pending)
+  visit_count = Hash.new(0)
+  until list_of_pending.empty?
+    block = list_of_pending.shift
+    set_of_pending.delete(block)
+    visit_count[block] += 1
+    atoms, registers = list_of_entry_states[block]
+    registers = registers.dup
+    flags = nil
+    (list_of_starts[block]..finish_of.call(block)).each do |index|
+      flags = step_with_flags(list_of_instructions[index], registers, flags, set_of_tested_keys)
+    end
+    list_of_successors[block].each do |successor, condition|
+      edge_atoms = condition.is_a?(String) ? condition_atoms(flags, condition) : nil
+      tested = flags && flags[:tested]
+      next if edge_atoms && edge_atoms.include?(NEVER)
+
+      out_atoms = edge_atoms && !edge_atoms.empty? ? atoms | edge_atoms : atoms
+      entry = list_of_entry_states[successor]
+      merged = if entry.nil?
+                 [out_atoms, registers.dup]
+               else
+                 [entry[0] & out_atoms, merged_registers(entry[1], entry[0], registers, out_atoms)]
+               end
+      # A loop that keeps changing a register's value settles with the register unknown.
+      merged[1] = {} if visit_count[successor] > 8
+      next if entry == merged
+
+      list_of_entry_states[successor] = merged
+      next if set_of_pending.include?(successor)
+
+      set_of_pending << successor
+      list_of_pending << successor
+    end
+  end
+  FactAnalysis.new(list_of_instructions, list_of_starts, block_of_index, list_of_entry_states, set_of_tested_keys, list_of_successors, list_of_roots)
+end
+
+# The facts known and the registers just before the instruction at *index*, or nil when
+# no path reaches it.
+def state_before(analysis, index)
+  block = analysis.block_of_index[index]
+  entry = analysis.list_of_entry_states[block]
+  return nil unless entry
+
+  registers = entry[1].dup
+  flags = nil
+  (analysis.list_of_starts[block]...index).each { |position| flags = step_with_flags(analysis.list_of_instructions[position], registers, flags) }
+  [entry[0], registers, flags]
+end
+
+# Binary-wide knowledge for rule 2: every store to a rip-relative address, the addresses
+# whose pointer is taken, and the facts each memory atom stands for.
+class FactEngine
+  READ_ONLY = /\A(?:cmp[a-z]*|test[a-z]*|bt[wlq]?|push[a-z]*|jmp[a-z]*|call[a-z]*|ucomis[sd]|comis[sd]|v?ucomis[sd]|v?comis[sd]|prefetch[a-z0-9]*|nop[a-z]*|lea[a-z]*|j[a-z]+)\z/
+
+  attr_reader :list_of_functions
+
+  def initialize(list_of_functions, list_of_zero_ranges)
+    @list_of_functions = list_of_functions
+    @list_of_zero_ranges = list_of_zero_ranges
+    @list_of_writes_by_address = Hash.new { |hash, key| hash[key] = [] }
+    @set_of_taken_addresses = Set.new
+    list_of_functions.each_with_index do |(_, list_of_instructions), function_index|
+      list_of_instructions.each_with_index do |instruction, index|
+        next unless instruction.operands.include?("(%rip)")
+
+        list_of_operands = operands_of(instruction)
+        if instruction.mnemonic.start_with?("lea")
+          address = list_of_operands.first && rip_relative_address(instruction, list_of_operands.first)
+          @set_of_taken_addresses << address if address
+          next
+        end
+        next if instruction.mnemonic.match?(READ_ONLY)
+
+        list_of_operands.each_with_index do |operand, position|
+          address = rip_relative_address(instruction, operand)
+          next unless address
+          # A memory source is read, not written, except by xchg and xadd.
+          next unless position == list_of_operands.size - 1 || instruction.mnemonic.match?(/\A(?:xchg|xadd)/)
+
+          width = memory_width(instruction, list_of_operands) || 8
+          is_store = position == list_of_operands.size - 1 && instruction.mnemonic.match?(/\A(?:mov[bwlq]?|set[a-z]+)\z/) && memory_width(instruction, list_of_operands)
+          @list_of_writes_by_address[address] << [function_index, index, width, is_store ? :store : :other]
+        end
       end
     end
-    set_of_seen
+    @analysis_by_function = {}
+    @outcomes_by_address = {}
+    @facts_by_atom = {}
+    @set_of_open_atoms = Set.new
+    @set_of_open_addresses = Set.new
   end
-  set_of_guarded_blocks = reachable.call(false) - reachable.call(true)
-  set_of_guarded_indices = (0...list_of_instructions.size).select { |index| set_of_guarded_blocks.include?(block_of_index[index]) }.to_set
-  FlagAnalysis.new(set_of_guarded_indices, list_of_starts, block_of_index, list_of_entry_states)
-end
 
-# The registers that hold a flag just before the instruction at *index*.
-def flag_state_before(analysis, list_of_instructions, index, set_of_flag_addresses)
-  block = analysis.block_of_index[index]
-  state = (analysis.list_of_entry_states[block] || {}).dup
-  (analysis.list_of_starts[block]...index).each { |position| step_flag_state(list_of_instructions[position], state, set_of_flag_addresses) }
-  state
-end
+  def analysis_of(function_index)
+    @analysis_by_function[function_index] ||= fact_analysis(@list_of_functions[function_index][1])
+  end
 
-# Rule 1's object-state case: an instance method (TYPE#name) of a type that keeps a
-# processor predicate's answer in its objects (RSA keys, the IFMA moduli), inside
-# Beryl::Crypto or BigNum. It branches on that state, which a control-flow check cannot
-# follow, so its call sites are not checked; each such function is named in the output.
-def object_state_function?(name, list_of_state_patterns)
-  owner = name.sub(/\A_?\*/, "")[/\A[^<(]*/]
-  owner.include?("#") && beryl_or_big_num_function?(name) && list_of_state_patterns.any? { |pattern| name.match?(pattern) }
-end
+  def writes_to(address)
+    @list_of_writes_by_address.fetch(address, [])
+  end
 
-# For "init-flag" reviews: bytes stored exactly once in the binary, by __crystal_main or
-# a constant's initializer, as a Crystal constant is (ProcessorKernels::X86_64_V3, made
-# from the FEATURES list CPUID fills, which this analysis cannot follow through memory).
-def init_flag_addresses(list_of_functions)
-  count_by_address = Hash.new(0)
-  set_of_init_addresses = Set.new
-  list_of_functions.each do |name, list_of_instructions|
-    is_initializer = name.match?(/(?:\A|\.)__crystal_main\z|:const_init\z/)
-    list_of_instructions.each do |instruction|
-      next unless instruction.mnemonic.match?(/\A(?:mov[a-z]*|set[a-z]+)\z/)
+  # Whether some write in the binary covers *address* without starting there, or its
+  # pointer is taken: then no store to it can be trusted.
+  def tainted?(address)
+    return true if @set_of_taken_addresses.include?(address)
 
-      destination = operands_of(instruction).last
-      address = destination && rip_relative_address(instruction, destination)
-      next unless address
-
-      count_by_address[address] += 1
-      set_of_init_addresses << address if is_initializer && (byte_sized?(instruction) || instruction.mnemonic.start_with?("set"))
+    (1..63).any? do |distance|
+      writes = @list_of_writes_by_address[address - distance] if @list_of_writes_by_address.key?(address - distance)
+      writes && writes.any? { |_, _, width, _| width > distance }
     end
   end
-  set_of_init_addresses.select { |address| count_by_address[address] == 1 }.to_set
-end
 
-# Whether *mnemonic* is one Beryl's assembly templates use (objdump adds a size suffix
-# such as mulx -> mulxq).
-def assembly_mnemonic?(mnemonic, set_of_assembly_mnemonics)
-  set_of_assembly_mnemonics.include?(mnemonic) || set_of_assembly_mnemonics.include?(mnemonic.sub(/[bwlq]\z/, ""))
+  # The values the *bytes*-wide read at *address* can see, each with the atoms known when
+  # it was stored: [[VALUE, ATOMS]], VALUE an Integer, :nonzero or :unknown.
+  def outcomes_of(address, bytes)
+    key = [address, bytes]
+    return @outcomes_by_address[key] if @outcomes_by_address.key?(key)
+    return [[:unknown, EMPTY_FACTS]] if @set_of_open_addresses.include?(key)
+
+    @set_of_open_addresses << key
+    list_of_writes = writes_to(address)
+    list_of_outcomes = nil
+    if list_of_writes.empty? || tainted?(address) || list_of_writes.any? { |_, _, width, kind| kind != :store || width < bytes }
+      list_of_outcomes = [[:unknown, EMPTY_FACTS]]
+    else
+      list_of_outcomes = []
+      list_of_outcomes << [0, EMPTY_FACTS] if @list_of_zero_ranges.any? { |range| range.cover?(address) }
+      list_of_outcomes << [:unknown, EMPTY_FACTS] unless @list_of_zero_ranges.any? { |range| range.cover?(address) }
+      list_of_writes.each do |function_index, index, width, _|
+        list_of_outcomes.concat(store_outcomes(function_index, index, width, bytes))
+      end
+    end
+    @set_of_open_addresses.delete(key)
+    @outcomes_by_address[key] = list_of_outcomes.uniq
+  end
+
+  # The outcomes of the store at *index* of a function, read back *bytes* wide.
+  def store_outcomes(function_index, index, width, bytes)
+    analysis = analysis_of(function_index)
+    state = state_before(analysis, index)
+    return [] unless state
+
+    atoms, registers, flags = state
+    instruction = analysis.list_of_instructions[index]
+    read_mask = width_mask(8 * bytes)
+    if (condition = instruction.mnemonic[/\Aset([a-z]+)\z/, 1])
+      condition_set = condition_atoms(flags, condition)
+      return [[:unknown, atoms]] if condition_set.nil?
+      return [[0, atoms]] if condition_set.include?(NEVER)
+
+      return [[1, atoms | condition_set], [0, atoms]]
+    end
+    list_of_operands = operands_of(instruction)
+    value = read_operand(registers, instruction, list_of_operands[-2].to_s, width)
+    value = truncated(value, 8 * width)
+    value_outcomes(value, atoms, read_mask)
+  end
+
+  def value_outcomes(value, atoms, read_mask)
+    return [[:unknown, atoms]] if value.nil?
+
+    case value.first
+    when :const then [[value[1] & read_mask, atoms]]
+    when :alt then value[1].flat_map { |alternative, alternative_atoms| value_outcomes(alternative, atoms | alternative_atoms, read_mask) }
+    when :lin
+      _, bits, multiplier, addend = value
+      value_outcomes(bits, atoms, width_mask(64)).map do |stored, stored_atoms|
+        [stored.is_a?(Integer) ? (stored * multiplier + addend) & read_mask : :unknown, stored_atoms]
+      end
+    when :nz
+      return [[0, atoms]] if value[1].include?(NEVER)
+
+      [[:nonzero, atoms | value[1]], [0, atoms]]
+    when :bits
+      _, source, shift, mask, is_inverted = value
+      mask &= read_mask
+      return [[0, atoms]] if mask.zero? && !is_inverted
+      return [[:unknown, atoms]] if is_inverted
+
+      if cpu_source?(source)
+        return [[:unknown, atoms]] unless bit_count(mask) == 1
+
+        [[mask, atoms | Set[[:cpu, cpu_key(source, mask.bit_length - 1 + shift)]]], [0, atoms]]
+      else
+        outcomes_of(source[1], source[2]).map do |stored, stored_atoms|
+          shown = stored.is_a?(Integer) ? (stored >> shift) & mask : (stored == :nonzero && shift.zero? && mask == width_mask(8 * source[2]) ? :nonzero : :unknown)
+          [shown, atoms | stored_atoms]
+        end
+      end
+    else [[:unknown, atoms]]
+    end
+  end
+
+  def self.may_hold?(value, predicate, operand)
+    return true if value == :unknown
+    return predicate == :eq ? operand != 0 : true if value == :nonzero
+
+    case predicate
+    when :nz then (value & operand) != 0
+    when :eq then value == operand
+    when :ne then value != operand
+    end
+  end
+
+  # The CPU facts (a Set of keys, or :all for a path that cannot run) *atoms* prove.
+  def cpu_facts(atoms)
+    facts = atoms.reduce(Set.new) do |known, atom|
+      atom_facts = facts_of_atom(atom)
+      return :all if atom_facts == :all
+
+      known | atom_facts
+    end
+    with_implied(facts)
+  end
+
+  # A processor with AVX (leaf 1 ECX bit 28) has every x86-64-v2 instruction set: SSE3,
+  # SSSE3, SSE4.1, SSE4.2 and POPCNT (no AVX processor lacks them, and the
+  # microarchitecture levels nest), so the AVX bit proves those bits too.
+  def self.with_implied(facts)
+    facts.include?("1.ecx.28") ? facts | AVX_IMPLIES : facts
+  end
+
+  def with_implied(facts)
+    FactEngine.with_implied(facts)
+  end
+
+  def facts_of_atom(atom)
+    case atom.first
+    when :cpu then Set[atom[1]]
+    when :never then :all
+    when :mem
+      return @facts_by_atom[atom] if @facts_by_atom.key?(atom)
+      return EMPTY_FACTS if @set_of_open_atoms.include?(atom)
+
+      @set_of_open_atoms << atom
+      _, address, bytes, predicate, operand = atom
+      list_of_matching = outcomes_of(address, bytes).select { |value, _| FactEngine.may_hold?(value, predicate, operand) }
+      result = :all
+      list_of_matching.each do |_, stored_atoms|
+        stored_facts = cpu_facts(stored_atoms)
+        next if stored_facts == :all
+
+        result = result == :all ? stored_facts : result & stored_facts
+      end
+      @set_of_open_atoms.delete(atom)
+      @facts_by_atom[atom] = result
+    else EMPTY_FACTS
+    end
+  end
+
+  # Whether the facts *atoms* prove cover *requirement*.
+  def covers?(atoms, requirement)
+    facts = Set.new
+    atoms.each do |atom|
+      atom_facts = facts_of_atom(atom)
+      return true if atom_facts == :all
+
+      facts.merge(atom_facts)
+      return true if requirement.subset?(with_implied(facts))
+    end
+    requirement.subset?(with_implied(facts))
+  end
 end
 
 # libgcc's outline-atomics helper: a load of __aarch64_have_lse_atomics into w16 and a
@@ -724,189 +1388,321 @@ def outline_atomics_helper?(name, list_of_instructions, index)
   load && before[load..-1].any? { |instruction| instruction.mnemonic == "cbz" && instruction.operands.start_with?("w16,") }
 end
 
+# The unproven instructions above the floor in *analysis*: [[index, set]].
+def unproven_in(engine, analysis)
+  list_of_unproven = []
+  analysis.list_of_instructions.each_with_index do |instruction, index|
+    set = x86_set_of(instruction)
+    next unless set
+
+    entry = analysis.list_of_entry_states[analysis.block_of_index[index]]
+    # No path reaches it in this analysis (a caller's constant argument rules its block out).
+    next unless entry
+
+    list_of_unproven << [index, set] unless engine.covers?(entry[0], x86_requirement_of(instruction, set))
+  end
+  list_of_unproven
+end
+
+# For an object-state method: the unproven instructions of *list_of_unproven* that the
+# exemption does not pass. BMI2, ADX and AVX-512 pass. A VEX or ymm instruction passes
+# only when an AVX-512 instruction has run before it on every path from the function's
+# entry (a must-analysis over the blocks: a root starts with none run).
+def object_state_remaining(analysis, list_of_unproven)
+  list_of_instructions = analysis.list_of_instructions
+  block_count = analysis.list_of_starts.size
+  finish_of = ->(block) { (analysis.list_of_starts[block + 1] || list_of_instructions.size) - 1 }
+  runs_avx512 = ->(index) { x86_set_of(list_of_instructions[index]) == "AVX-512" }
+  list_of_predecessors = Array.new(block_count) { [] }
+  analysis.list_of_successors.each_with_index { |successors, block| successors.each { |successor, _| list_of_predecessors[successor] << block } }
+  set_of_roots = analysis.list_of_roots.to_set
+  # has_run_at_entry[block]: an AVX-512 instruction ran on every path into the block.
+  has_run_at_entry = Array.new(block_count) { |block| !set_of_roots.include?(block) }
+  has_run_at_exit = ->(block) { has_run_at_entry[block] || (analysis.list_of_starts[block]..finish_of.call(block)).any?(&runs_avx512) }
+  loop do
+    is_changed = false
+    (0...block_count).each do |block|
+      next if set_of_roots.include?(block)
+
+      value = list_of_predecessors[block].all? { |predecessor| has_run_at_exit.call(predecessor) }
+      next if value == has_run_at_entry[block]
+
+      has_run_at_entry[block] = value
+      is_changed = true
+    end
+    break unless is_changed
+  end
+  list_of_unproven.reject do |index, set|
+    next true if OBJECT_STATE_SETS.include?(set)
+    next false unless OBJECT_STATE_AFTER_AVX512_SETS.include?(set)
+
+    block = analysis.block_of_index[index]
+    has_run_at_entry[block] || (analysis.list_of_starts[block]...index).any?(&runs_avx512)
+  end
+end
+
+# For an "init-flag" review: the byte *atoms* test that is the flag constant the review
+# names. It must be stored exactly once in the binary, by that constant's initializer
+# (~TYPE::NAME:const_init, in any vendored copy) or by __crystal_main where initializers
+# are inlined, and the function that stores it must read CPUID for every bit the
+# reviewed sets need (the constant is computed from them).
+def init_flag_atom?(engine, atom, review)
+  return false unless atom.first == :mem && (atom[3] == :nz || (atom[3] == :ne && atom[4].zero?) || (atom[3] == :eq && !atom[4].zero?))
+
+  list_of_writes = engine.writes_to(atom[1])
+  return false unless list_of_writes.size == 1 && !engine.tainted?(atom[1])
+
+  function_index, _, _, kind = list_of_writes.first
+  return false unless kind == :store
+
+  name = engine.list_of_functions[function_index][0]
+  type_name, constant_name = review[:flag].rpartition("::").values_at(0, 2)
+  is_initializer = name.match?(/\A_?~#{VENDORED_PREFIX}#{Regexp.escape(type_name)}::#{Regexp.escape(constant_name)}:const_init\z/) ||
+                   name.match?(/(?:\A|\.)__crystal_main\z/)
+  return false unless is_initializer
+
+  list_of_needed_keys = review[:sets].flat_map { |set| X86_REQUIREMENTS.fetch(set) }
+  list_of_needed_keys.all? { |key| engine.analysis_of(function_index).set_of_tested_keys.include?(key) }
+end
+
 is_passing = true
 list_of_binaries.each do |path|
   is_x86 = %w[x86-64 core2].include?(floor)
+  $list_of_hidden_tables = []
   list_of_functions = read_functions(objdump, path, is_x86)
-  set_of_flag_addresses = is_x86 ? flag_addresses(list_of_functions, list_of_flag_patterns) : Set.new
+  engine = is_x86 ? FactEngine.new(list_of_functions, zero_initialized_ranges(objdump, path)) : nil
   dispatched_count = 0
   guarded_count = 0
   guarded_function_count = 0
   osxsave_count = 0
   helper_count = 0
-  inlined_count = 0
-  list_of_inlined_functions = []
   count_by_set = Hash.new(0)
   count_by_function = Hash.new(0)
-  # Listed functions that run an instruction above the floor without a flag branch of
-  # their own, by entry address: their callers must hold the check.
-  name_by_open_entry = {}
-  set_of_dispatched_names = Set.new
-  list_of_functions.each do |name, list_of_instructions|
+  # Listed functions that run an instruction above the floor without proof of their own,
+  # by function index: they are proven per caller.
+  set_of_open_functions = Set.new
+  set_of_dispatched_indices = Set.new
+  list_of_functions.each_with_index do |(name, list_of_instructions), function_index|
     is_dispatched = list_of_dispatched_patterns.any? { |pattern| name.match?(pattern) }
-    set_of_dispatched_names << name if is_dispatched
+    set_of_dispatched_indices << function_index if is_dispatched
     list_of_above = list_of_instructions.each_with_index.map do |instruction, index|
       set = is_x86 ? x86_set_of(instruction) : arm_set_of(instruction, floor)
-      set = nil if floor == "core2" && set == "SSSE3"
       set ? [index, set] : nil
     end.compact
     next if list_of_above.empty?
 
-    set_of_guarded = is_x86 && !set_of_flag_addresses.empty? ? guarded_indices(list_of_instructions, set_of_flag_addresses) : Set.new
-    set_of_branch_targets = is_x86 ? branch_target_addresses(list_of_instructions) : Set.new
-    is_proven = lambda do |index|
-      set_of_guarded.include?(index) ||
-        (is_x86 && list_of_instructions[index].mnemonic == "xgetbv" && osxsave_checked?(list_of_instructions, index, set_of_branch_targets))
+    if is_x86
+      analysis = engine.analysis_of(function_index)
+      list_of_unproven = unproven_in(engine, analysis).map(&:first).to_set
     end
     if is_dispatched
       dispatched_count += list_of_above.size
-      name_by_open_entry[list_of_instructions.first.address] = name if is_x86 && !list_of_above.all? { |index, _| is_proven.call(index) }
+      set_of_open_functions << function_index if is_x86 && !list_of_unproven.empty?
       next
     end
     is_guarded_function = false
-    list_of_unproven = []
+    list_of_failing = []
     list_of_above.each do |index, set|
-      if set_of_guarded.include?(index)
-        guarded_count += 1
-        is_guarded_function = true
-      elsif is_proven.call(index)
-        osxsave_count += 1
+      if is_x86 && !list_of_unproven.include?(index)
+        if list_of_instructions[index].mnemonic == "xgetbv"
+          osxsave_count += 1
+        else
+          guarded_count += 1
+          is_guarded_function = true
+        end
       elsif floor == "armv8.0" && set.start_with?("LSE") && outline_atomics_helper?(name, list_of_instructions, index)
         helper_count += 1
       else
-        list_of_unproven << [index, set]
+        list_of_failing << set
       end
     end
     guarded_function_count += 1 if is_guarded_function
-    next if list_of_unproven.empty?
-
-    # Rule 4: Beryl's own assembly, in a function named inside Beryl::Crypto or BigNum,
-    # whose processor check this analysis cannot follow. Named in the output.
-    if beryl_or_big_num_function?(name) &&
-       list_of_unproven.all? { |index, _| assembly_mnemonic?(list_of_instructions[index].mnemonic, set_of_assembly_mnemonics) }
-      inlined_count += list_of_unproven.size
-      list_of_inlined_functions << name
-    else
-      list_of_unproven.each do |_, set|
-        count_by_set[set] += 1
-        count_by_function[name] += 1
-      end
+    list_of_failing.each do |set|
+      count_by_set[set] += 1
+      count_by_function[name] += 1
     end
   end
 
-  # Rule 1's call-site check, for each listed function whose code above the floor has
-  # no flag branch of its own: every direct call or tail jump to it from a function not
-  # on the list must pass a flag branch in its caller, or else pass the flag itself in
-  # an argument register that the function branches on (Beryl's `double_into(..., wide)`
-  # gets `wide` as a flag byte, or as zero on the caller's path without the flag). The
-  # argument registers that hold a flag at every unguarded call site make the function's
-  # entry state, and its code above the floor must then pass rule 2. Taking its address
-  # outside listed code fails.
+  # Rule 1's call-site proof (x86-64). The functions to analyze per caller: each open
+  # listed function, and each listed function that calls one of them, up to the first
+  # unlisted callers. A function's contexts are the facts and argument registers at each
+  # of its call sites, in each context of a listed caller.
   call_site_count = 0
+  listed_call_site_count = 0
   list_of_unguarded_call_sites = []
   list_of_state_functions = []
   list_of_known_defects = []
   list_of_init_flag_functions = []
-  set_of_init_flags = nil
-  unless name_by_open_entry.empty?
-    list_of_sites_by_entry = Hash.new { |hash, key| hash[key] = [] }
-    list_of_functions.each do |name, list_of_instructions|
-      next if set_of_dispatched_names.include?(name)
-
-      list_of_references = list_of_instructions.each_with_index.map do |instruction, index|
+  list_of_call_edges = []
+  unless set_of_open_functions.empty?
+    index_by_entry = {}
+    list_of_functions.each_with_index { |(_, list_of_instructions), function_index| index_by_entry[list_of_instructions.first.address] = function_index unless list_of_instructions.empty? }
+    list_of_references = Hash.new { |hash, key| hash[key] = [] }
+    list_of_functions.each_with_index do |(_, list_of_instructions), function_index|
+      list_of_instructions.each_with_index do |instruction, index|
         target = instruction.operands[/\A(?:0x)?([0-9a-f]+)\s+</, 1]&.to_i(16) if instruction.mnemonic.match?(/\A(?:call|jmp)/)
         target ||= instruction.operands[ADDRESS_NOTE, 1]&.to_i(16) if instruction.mnemonic.start_with?("lea")
-        target && name_by_open_entry.key?(target) ? [target, index] : nil
-      end.compact
-      next if list_of_references.empty?
-
-      analysis = flag_analysis(list_of_instructions, set_of_flag_addresses)
-      list_of_references.each do |target, index|
-        instruction = list_of_instructions[index]
-        call_site_count += 1
-        site = { caller: name, address: instruction.address, instructions: list_of_instructions, index: index }
-        if instruction.mnemonic.start_with?("lea")
-          site[:kind] = "address taken"
-        elsif analysis.set_of_guarded_indices.include?(index)
-          site[:kind] = "guarded"
-        else
-          site[:kind] = "unguarded call"
-          site[:state] = flag_state_before(analysis, list_of_instructions, index, set_of_flag_addresses).select { |family, _| ARGUMENT_REGISTERS.include?(family) }
-        end
-        list_of_sites_by_entry[target] << site
+        callee = target && index_by_entry[target]
+        list_of_references[callee] << [function_index, index, instruction.mnemonic.start_with?("lea") ? :address : :call] if callee
       end
     end
-    instructions_by_entry = {}
-    list_of_functions.each { |_, list_of_instructions| instructions_by_entry[list_of_instructions.first.address] = list_of_instructions if !list_of_instructions.empty? && name_by_open_entry.key?(list_of_instructions.first.address) }
-    list_of_sites_by_entry.each do |entry, list_of_sites|
-      name = name_by_open_entry[entry]
-      list_of_open_sites = list_of_sites.reject { |site| site[:kind] == "guarded" }
-      next if list_of_open_sites.empty?
+    set_of_needed = set_of_open_functions.dup
+    list_of_pending = set_of_open_functions.to_a
+    until list_of_pending.empty?
+      callee = list_of_pending.shift
+      list_of_references[callee].each do |caller_index, _, kind|
+        next unless kind == :call && set_of_dispatched_indices.include?(caller_index) && !set_of_needed.include?(caller_index)
 
-      if object_state_function?(name, list_of_state_patterns)
-        list_of_state_functions << name
-        next
+        set_of_needed << caller_index
+        list_of_pending << caller_index
       end
-      unless list_of_open_sites.any? { |site| site[:kind] == "address taken" }
-        entry_state = list_of_open_sites.map { |site| site[:state] }.reduce { |left, right| left.select { |family, width| right[family] == width } }
-        list_of_instructions = instructions_by_entry[entry]
-        set_of_guarded = guarded_indices(list_of_instructions, set_of_flag_addresses, entry_state)
-        set_of_targets = branch_target_addresses(list_of_instructions)
-        set_of_unproven_sets = list_of_instructions.each_index.map do |index|
-          set = x86_set_of(list_of_instructions[index])
-          set = nil if floor == "core2" && set == "SSSE3"
-          next nil if set.nil? || set_of_guarded.include?(index)
-          next nil if list_of_instructions[index].mnemonic == "xgetbv" && osxsave_checked?(list_of_instructions, index, set_of_targets)
+    end
 
-          set
-        end.compact.to_set
-        next if set_of_unproven_sets.empty?
+    # Contexts: function index => { [atoms, argument registers] => [call sites] }.
+    contexts_by_function = Hash.new { |hash, key| hash[key] = {} }
+    analysis_by_context = {}
+    analysis_in = lambda do |function_index, context|
+      next engine.analysis_of(function_index) if context.nil?
 
-        review = list_of_reviewed.find { |entry_line| name.include?(entry_line[:symbol]) }
-        if review && set_of_unproven_sets.subset?(review[:sets])
-          if review[:kind] == "known-defect"
-            list_of_known_defects << "#{name[0, 140]} (#{set_of_unproven_sets.to_a.sort.join(", ")}): #{review[:reason]}"
-            next
-          end
-          set_of_init_flags ||= set_of_flag_addresses | init_flag_addresses(list_of_functions)
-          is_behind_init_flag = list_of_open_sites.all? do |site|
-            guarded_indices(site[:instructions], set_of_init_flags).include?(site[:index])
-          end
-          if is_behind_init_flag
-            list_of_init_flag_functions << "#{name[0, 140]} (#{list_of_open_sites.size} call sites): #{review[:reason]}"
-            next
+      analysis_by_context[[function_index, context]] ||= fact_analysis(list_of_functions[function_index][1], context[0], context[1])
+    end
+    caller_contexts = lambda do |caller_index|
+      next [nil] unless set_of_needed.include?(caller_index)
+
+      list = contexts_by_function[caller_index].keys
+      # A listed caller no direct call reaches is entered from somewhere unknown.
+      list.empty? && list_of_references[caller_index].none? { |_, _, kind| kind == :call } ? [[EMPTY_FACTS, {}]] : list
+    end
+    6.times do
+      is_changed = false
+      set_of_needed.each do |callee|
+        list_of_references[callee].each do |caller_index, index, kind|
+          next unless kind == :call
+
+          caller_contexts.call(caller_index).each do |caller_context|
+            state = state_before(analysis_in.call(caller_index, caller_context), index)
+            next unless state
+
+            argument_registers = state[1].select { |family, _| ARGUMENT_REGISTERS.include?(family) }
+            context = [state[0], argument_registers]
+            site = [caller_index, index]
+            sites = (contexts_by_function[callee][context] ||= [])
+            next if sites.include?(site)
+
+            sites << site
+            is_changed = true
           end
         end
+        # Too many ways in: merged into one, whose facts every way in shares.
+        next unless contexts_by_function[callee].size > 32
+
+        list_of_contexts = contexts_by_function[callee].keys
+        atoms = list_of_contexts.map(&:first).reduce { |left, right| left & right }
+        registers = list_of_contexts.map(&:last).reduce { |left, right| merged_registers(left, EMPTY_FACTS, right, EMPTY_FACTS) }
+        contexts_by_function[callee] = { [atoms, registers] => contexts_by_function[callee].values.flatten(1).uniq }
       end
-      list_of_open_sites.each do |site|
-        list_of_unguarded_call_sites << "#{site[:kind]} at 0x#{site[:address].to_s(16)} in #{site[:caller][0, 100]} -> #{name[0, 100]}"
+      break unless is_changed
+    end
+
+    set_of_needed.each do |callee|
+      name = list_of_functions[callee][0]
+      list_of_sites = list_of_references[callee]
+      call_site_count += list_of_sites.count { |caller_index, _, kind| kind == :call && !set_of_dispatched_indices.include?(caller_index) }
+      listed_call_site_count += list_of_sites.count { |caller_index, _, kind| kind == :call && set_of_dispatched_indices.include?(caller_index) }
+      next unless set_of_open_functions.include?(callee)
+
+      list_of_address_sites = list_of_sites.select { |_, _, kind| kind == :address }
+      contexts = contexts_by_function[callee]
+      contexts = { [EMPTY_FACTS, {}] => [] } if contexts.empty?
+      unproven_by_context = {}
+      contexts.each_key do |context|
+        unproven_by_context[context] = unproven_in(engine, analysis_in.call(callee, context))
+      end
+      set_of_unproven_sets = unproven_by_context.values.flatten(1).map(&:last).to_set
+      describe_site = lambda do |caller_index, index|
+        caller_name = list_of_functions[caller_index][0]
+        "0x#{list_of_functions[caller_index][1][index].address.to_s(16)} in #{caller_name[0, 100]}"
+      end
+      # Edge lines mark a caller that is itself listed, whose own callers proved its facts.
+      describe_edge = lambda do |caller_index, index|
+        "#{set_of_dispatched_indices.include?(caller_index) ? "listed   " : "unlisted "}#{describe_site.call(caller_index, index)}"
+      end
+      if set_of_unproven_sets.empty? && list_of_address_sites.empty?
+        contexts.each_value { |sites| sites.each { |caller_index, index| list_of_call_edges << "proven     #{describe_edge.call(caller_index, index)} -> #{name[0, 100]}" } }
+        next
+      end
+
+      if name.match?(OBJECT_STATE_TYPE) && contexts.keys.all? { |context| object_state_remaining(analysis_in.call(callee, context), unproven_by_context[context]).empty? }
+        list_of_after = (set_of_unproven_sets & OBJECT_STATE_AFTER_AVX512_SETS).to_a.sort
+        description = (set_of_unproven_sets & OBJECT_STATE_SETS).to_a.sort.join(", ")
+        description += "; #{list_of_after.join(", ")} only after AVX-512 has run" unless list_of_after.empty?
+        list_of_state_functions << "#{name[0, 140]} (#{description})"
+        contexts.each_value { |sites| sites.each { |caller_index, index| list_of_call_edges << "named      #{describe_edge.call(caller_index, index)} -> #{name[0, 100]}: object state" } }
+        next
+      end
+      review = list_of_reviewed.find { |entry_line| name.match?(entry_line[:pattern]) }
+      if review && list_of_address_sites.empty? && set_of_unproven_sets.subset?(review[:sets])
+        if review[:kind] == "known-defect"
+          list_of_known_defects << "#{name[0, 140]} (#{set_of_unproven_sets.to_a.sort.join(", ")}): #{review[:reason]}"
+          contexts.each_value { |sites| sites.each { |caller_index, index| list_of_call_edges << "named      #{describe_edge.call(caller_index, index)} -> #{name[0, 100]}: known defect" } }
+          next
+        end
+        list_of_failing_contexts = contexts.keys.reject do |context|
+          unproven_by_context[context].empty? || context[0].any? { |atom| init_flag_atom?(engine, atom, review) }
+        end
+        if list_of_failing_contexts.empty?
+          site_count = contexts.values.flatten(1).uniq.size
+          list_of_init_flag_functions << "#{name[0, 140]} (#{site_count} call sites, flag #{review[:flag]}): #{review[:reason]}"
+          contexts.each_value { |sites| sites.each { |caller_index, index| list_of_call_edges << "named      #{describe_edge.call(caller_index, index)} -> #{name[0, 100]}: init flag #{review[:flag]}" } }
+          next
+        end
+      end
+      list_of_address_sites.each do |caller_index, index, _|
+        list_of_unguarded_call_sites << "address taken at #{describe_site.call(caller_index, index)} -> #{name[0, 100]}"
+      end
+      contexts.each do |context, sites|
+        list_of_unproven = unproven_by_context[context]
+        sites.each do |caller_index, index|
+          if list_of_unproven.empty?
+            list_of_call_edges << "proven     #{describe_edge.call(caller_index, index)} -> #{name[0, 100]}"
+            next
+          end
+          list_of_sets = list_of_unproven.map(&:last).uniq.sort
+          kind = set_of_dispatched_indices.include?(caller_index) ? "unguarded call from a listed function" : "unguarded call"
+          list_of_unguarded_call_sites << "#{kind} at #{describe_site.call(caller_index, index)} -> #{name[0, 100]} (#{list_of_sets.join(", ")})"
+          list_of_call_edges << "UNPROVEN   #{describe_edge.call(caller_index, index)} -> #{name[0, 100]} (#{list_of_sets.join(", ")})"
+        end
+      end
+      if contexts.values.all?(&:empty?)
+        list_of_unguarded_call_sites << "no direct caller of #{name[0, 100]}, which runs #{set_of_unproven_sets.to_a.sort.join(", ")} unproven"
       end
     end
   end
 
   summary = "static  #{path} (floor #{floor}): #{dispatched_count} instructions above the floor in dispatched functions"
-  summary += " (#{name_by_open_entry.size} reached only through call sites, #{call_site_count} checked)" if is_x86
+  summary += " (#{set_of_open_functions.size} proven per caller, #{call_site_count} call sites checked, #{listed_call_site_count} of them in listed functions)" if is_x86
   summary += ", #{guarded_count} behind a processor-flag branch in #{guarded_function_count} other functions" if is_x86
   summary += ", #{osxsave_count} xgetbv behind the OSXSAVE check" if is_x86 && osxsave_count > 0
   summary += ", #{helper_count} in outline-atomics helpers" if floor == "armv8.0"
-  summary += ", #{inlined_count} of Beryl's assembly in #{list_of_inlined_functions.size} Beryl::Crypto or BigNum functions whose check is not followed" unless list_of_inlined_functions.empty?
-  if count_by_set.empty? && list_of_unguarded_call_sites.empty?
+  if count_by_set.empty? && list_of_unguarded_call_sites.empty? && $list_of_hidden_tables.empty?
     puts "#{summary}; none anywhere else"
   else
     is_passing = false
-    unless count_by_set.empty?
-      puts "#{summary}; unguarded: #{count_by_set.sort.map { |set, count| "#{set}=#{count}" }.join(", ")} in #{count_by_function.size} functions, for example:"
-      count_by_function.sort_by { |_, count| -count }.first(8).each { |name, count| puts "          #{count} #{name[0, 140]}" }
-    end
+    puts "#{summary}; unguarded: #{count_by_set.sort.map { |set, count| "#{set}=#{count}" }.join(", ")} in #{count_by_function.size} functions, for example:" unless count_by_set.empty?
+    count_by_function.sort_by { |_, count| -count }.first(8).each { |name, count| puts "          #{count} #{name[0, 140]}" }
     unless list_of_unguarded_call_sites.empty?
       puts "#{summary}; #{list_of_unguarded_call_sites.size} call sites of dispatched functions with no processor check, for example:" if count_by_set.empty?
       puts "          #{list_of_unguarded_call_sites.size} call sites of dispatched functions with no processor check:" unless count_by_set.empty?
-      list_of_unguarded_call_sites.first(8).each { |site| puts "          #{site}" }
+      list_of_unguarded_call_sites.first(12).each { |site| puts "          #{site}" }
+    end
+    puts summary if count_by_set.empty? && list_of_unguarded_call_sites.empty?
+    $list_of_hidden_tables.uniq { |name, table, _| [name, table] }.each do |name, table, count|
+      puts "          constant table at 0x#{table.to_s(16)} in #{name[0, 120]} decodes to #{count} instructions above the floor"
     end
   end
-  list_of_inlined_functions.each { |name| puts "          Beryl::Crypto or BigNum assembly, check not followed: #{name[0, 160]}" }
-  list_of_state_functions.each { |name| puts "          dispatched on object state, call sites not checked: #{name[0, 160]}" }
-  list_of_init_flag_functions.each { |line| puts "          reviewed, every call site behind a constant's flag byte: #{line}" }
+  list_of_state_functions.each { |line| puts "          dispatched on object state, call sites not checked: #{line[0, 200]}" }
+  list_of_init_flag_functions.each { |line| puts "          reviewed, every call site behind the constant's flag byte: #{line}" }
   list_of_known_defects.each { |line| puts "          KNOWN DEFECT, reviewed and passed: #{line}" }
+  list_of_call_edges.each { |line| puts "          edge #{line}" } if is_listing_call_edges
 end
 exit(is_passing ? 0 : 1)

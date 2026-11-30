@@ -1,10 +1,14 @@
 name: CPU floor gate
 
-# From amberframework/homebrew-amber_cli#28 (merge head 0bf065e5). Tests scripts/check_cpu_floor.rb itself (test/cpu_floor/run_gate_tests.rb), with the
+# From amberframework/homebrew-amber_cli#30 (head 4c20ef1f). Tests scripts/check_cpu_floor.rb itself (test/cpu_floor/run_gate_tests.rb), with the
 # runner's own GNU assembler, linker and objdump:
-#   - on x86_64, the assembly fixtures: the guarded fixture must pass and each defeat
-#     fixture (the review's unguarded AVX2 and BMI2 functions, and unguarded calls of
-#     dispatched functions) must fail;
+#   - on x86_64, the assembly fixtures in test/cpu_floor: guarded.s and reviewed.s must
+#     pass, and each defeat fixture (every defeat binary of the reviews of #28, and the
+#     defeats of the object-state and init-flag exemptions) must fail on what it plants,
+#     at the x86-64 floor and again at core2 (this tap's x86_64 floor, which adds SSSE3);
+#   - on aarch64, the fixtures in test/cpu_floor/arm64: the constant-table case must
+#     pass and its defeats must fail, and the keg check's must-fail control
+#     (arm64/defeat_unguarded.s) must fail at armv8.0 and at apple-m1;
 #   - on both architectures, main's bottles from before #28, downloaded and checked by
 #     the sha256 main's formulae pinned, must fail.
 
