@@ -93,6 +93,25 @@ when this formula moves. In order:
    request. `scripts/check_bottle_cpu_baseline.rb` is the same gate for a downstream
    formula built with the compiler, as homebrew-amber_cli runs it on its bottles; the
    gate scripts here match that tap's, plus the core2 floor.
+   Then run the Amber vision gate against those bottles:
+   `gh workflow run vision-gate.yml -R amberframework/amber_cli -f compiler_version=<package version> -f tap_commit=<40-hex commit of this tap that carries the bottle block>`.
+   `<package version>` is the formula's version plus `_<revision>` when it has a
+   revision (for example `1.22.3-incremental-8_2`); the gate compares it with
+   `brew list --versions` exactly. On macOS arm64, ARM64 Linux and x86-64 Linux
+   the gate installs this formula from that commit and builds every app the Amber
+   CLI generates (sqlite, pg and mysql, each with and without `--tls`, with a
+   scaffold and a mailer) with `--release --no-debug` only. Each app must link
+   only the OS layer and carry nothing from PCRE2, libyaml, zlib, libiconv, GMP,
+   OpenSSL or libsqlite3, and must complete a Post round trip; `--tls` apps must
+   serve HTTPS over TLS 1.3 and refuse TLS 1.2, pg and mysql apps must hold every
+   database connection over TLS 1.3, and sqlite apps must pass `integrity_check`.
+   It also checks crystal-alpha, and the amber, amber-lsp and minecart binaries
+   from the workflow's default CLI release and Homebrew bottles (still built on
+   the previous compiler until steps 4 and 5). Move no downstream until all three
+   `Vision gate <target>` jobs are green. Once they are, commit the new
+   `compiler_version` and `tap_commit` as the defaults in amber_cli's
+   `.github/workflows/vision-gate.yml`, so release-triggered runs test this
+   compiler.
 4. In a full clone of this tap with main pulled (the script refuses a shallow or
    stale one), move every downstream to the release. `gh` must be signed in with
    the `workflow` scope, because the pull requests edit workflows.
