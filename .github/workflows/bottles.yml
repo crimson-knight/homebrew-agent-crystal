@@ -129,6 +129,11 @@ jobs:
           # gh is told the repository.
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" bottles/upload/* -R "$GITHUB_REPOSITORY" --clobber
+            # A revision adds its bottles to the version's release; its rows join the notes.
+            gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json body --jq .body > bottles/earlier_notes.md
+            printf "\n" >> bottles/earlier_notes.md
+            cat bottles/release_notes.md >> bottles/earlier_notes.md
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file bottles/earlier_notes.md
           else
             gh release create "$TAG" bottles/upload/* -R "$GITHUB_REPOSITORY" --title "$TAG bottles" --notes-file bottles/release_notes.md
           fi

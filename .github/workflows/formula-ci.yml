@@ -75,9 +75,15 @@ jobs:
       - name: Audit formula
         run: brew audit --strict --online crimson-knight/agent-crystal/agent-crystal
 
+      # --build-bottle builds from source the way bottles.yml does (build.bottle?, so the
+      # compiler gets the baseline --mcpu and Homebrew compiles C for its bottle floor),
+      # which the CPU floor check below needs; it leaves out the post-install step, so
+      # that runs next.
       - name: Install formula
         id: formula_source_install
-        run: brew install --build-from-source crimson-knight/agent-crystal/agent-crystal
+        run: |
+          brew install --build-bottle crimson-knight/agent-crystal/agent-crystal
+          brew postinstall crimson-knight/agent-crystal/agent-crystal
 
       # The formula test builds with -Duse_pcre2 -Duse_libyaml and -Duse_gmp and
       # links one program against openssl@3 (its test dependencies), and the SDK

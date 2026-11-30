@@ -11,7 +11,9 @@
 #      library and compiler source (share/agent-crystal/src), the source the compiler
 #      was built from. Floors: core2 on x86_64 Linux (Homebrew's x86_64 bottle floor,
 #      hardware.rb INTEL_64BIT_OLDEST_CPU = :core2), armv8.0 on arm64 Linux, apple-m1
-#      on macOS.
+#      on macOS. Reviewed exceptions come from scripts/cpu_floor_reviewed.txt and are
+#      printed on every run. On x86_64 Linux the review defeat binary
+#      (test/cpu_floor/defeat_unguarded.s) is scanned the same way and must fail.
 #   2. Run (Linux): under qemu user mode with the oldest CPU model of the architecture
 #      (x86_64: core2duo; arm64: cortex-a53, Armv8.0-A without LSE, RCPC, dotprod or
 #      SVE). Two controls run first, /bin/true and agent-crystal-bin --version; a
@@ -23,7 +25,7 @@
 #
 #
 # qemu comes from Ubuntu 24.04 (noble-updates) qemu-user-static 1:8.2.2+ds-0ubuntu1.18,
-# downloaded from Launchpad and checked against its sha256 before use; llvm-objdump
+# downloaded from Launchpad or the Ubuntu archive pool and checked against its sha256 before use; llvm-objdump
 # comes from the llvm formula agent-crystal depends on.
 #
 # usage: ruby scripts/check_keg_cpu_floor.rb [--objdump OBJDUMP] [--qemu QEMU --cpu MODEL] FORMULA
@@ -40,20 +42,26 @@ MAGIC_NUMBERS = [
   "\xca\xfe\xba\xbe".b, # universal Mach-O
   "!<arch>\n".b,        # static archive
 ].freeze
-QEMU_DEB_URL = "https://launchpad.net/ubuntu/+archive/primary/+files/qemu-user-static_8.2.2+ds-0ubuntu1.18_%s.deb".freeze
+QEMU_DEB = "qemu-user-static_8.2.2+ds-0ubuntu1.18_%s.deb".freeze
 QEMU_BY_MACHINE = {
-  "x86_64"  => {"deb_arch" => "amd64", "sha256" => "5bb397f66063efa349f6fd5cb3b68cd96f29edd0994e4ba5115cf0859a716bf0",
+  "x86_64"  => {"deb_arch" => "amd64", "pool" => "http://archive.ubuntu.com/ubuntu/pool/universe/q/qemu/", "sha256" => "5bb397f66063efa349f6fd5cb3b68cd96f29edd0994e4ba5115cf0859a716bf0",
                 "binary" => "qemu-x86_64-static", "cpu" => "core2duo"},
-  "aarch64" => {"deb_arch" => "arm64", "sha256" => "0565144632acc09b92da93e5ef9a2f44fa092797c5b0949744351b184ad948a8",
+  "aarch64" => {"deb_arch" => "arm64", "pool" => "http://ports.ubuntu.com/ubuntu-ports/pool/universe/q/qemu/", "sha256" => "0565144632acc09b92da93e5ef9a2f44fa092797c5b0949744351b184ad948a8",
                 "binary" => "qemu-aarch64-static", "cpu" => "cortex-a53"},
 }.freeze
 
-# Downloads the pinned qemu-user-static package into *directory*, checks its sha256 and
-# returns the path of the emulator it holds.
+# Downloads the pinned qemu-user-static package into *directory* (Launchpad first, then
+# the Ubuntu archive pool, each with retries), checks its sha256 and returns the path
+# of the emulator it holds. The sha256 check makes the source irrelevant to trust.
 def fetch_qemu(machine, directory)
   pin = QEMU_BY_MACHINE.fetch(machine) { abort "no qemu is pinned for #{machine}" }
   deb = File.join(directory, "qemu-user-static.deb")
-  abort "could not download qemu-user-static" unless system("curl", "-fsSL", "-o", deb, format(QEMU_DEB_URL, pin["deb_arch"]))
+  file_name = format(QEMU_DEB, pin["deb_arch"])
+  list_of_urls = ["https://launchpad.net/ubuntu/+archive/primary/+files/#{file_name}", pin["pool"] + file_name]
+  is_downloaded = list_of_urls.any? do |url|
+    system("curl", "-fsSL", "--retry", "5", "--retry-all-errors", "--retry-delay", "10", "-o", deb, url)
+  end
+  abort "could not download qemu-user-static from #{list_of_urls.join(" or ")}" unless is_downloaded
   actual = Digest::SHA256.file(deb).hexdigest
   abort "qemu-user-static sha256 is #{actual}, expected #{pin["sha256"]}" unless actual == pin["sha256"]
   abort "could not unpack qemu-user-static" unless system("dpkg-deb", "-x", deb, File.join(directory, "qemu"))
@@ -86,10 +94,6 @@ unless objdump
 end
 qemu_directory = Dir.mktmpdir("keg-cpu-floor-qemu")
 at_exit { FileUtils.rm_rf(qemu_directory) }
-if !is_macos && qemu.nil?
-  qemu = fetch_qemu(machine, qemu_directory)
-  cpu_model ||= QEMU_BY_MACHINE.fetch(machine)["cpu"]
-end
 floor, baseline_cpu = if is_macos
                         ["apple-m1", "apple-m1"]
                       elsif machine == "x86_64"
@@ -125,11 +129,31 @@ Dir.mktmpdir("keg-cpu-floor") do |directory|
   puts "static  #{list_output.lines.size} run-time-dispatched functions listed from #{stdlib}"
 
   floor_output, status = Open3.capture2e(RbConfig.ruby, File.join(SCRIPTS, "check_cpu_floor.rb"), "--floor", floor,
-    "--objdump", objdump, "--dispatched", dispatched, *list_of_binaries)
+    "--objdump", objdump, "--dispatched", dispatched, "--reviewed", File.join(SCRIPTS, "cpu_floor_reviewed.txt"), *list_of_binaries)
   puts floor_output.gsub("#{keg}/", "")
   list_of_problems << "an instruction above the #{floor} floor sits outside dispatched code" unless status.success?
 
+  # A must-fail control with the same objdump and floor: the review defeat binary
+  # (test/cpu_floor/defeat_unguarded.s, unguarded AVX2 and BMI2 outside Beryl). Built
+  # where GNU as and ld are present, on x86_64 Linux.
+  if floor == "core2" && system("which as ld >/dev/null 2>&1")
+    defeat = File.join(directory, "defeat_unguarded")
+    source = File.join(SCRIPTS, "..", "test", "cpu_floor", "defeat_unguarded.s")
+    if system("as", "--64", "-o", "#{defeat}.o", source) && system("ld", "-e", "main", "-o", defeat, "#{defeat}.o")
+      _output, defeat_status = Open3.capture2e(RbConfig.ruby, File.join(SCRIPTS, "check_cpu_floor.rb"), "--floor", floor,
+        "--objdump", objdump, "--dispatched", File.join(SCRIPTS, "..", "test", "cpu_floor", "fixture_dispatched.txt"), defeat)
+      puts "static  must-fail control defeat_unguarded: exit #{defeat_status.exitstatus.inspect}"
+      list_of_problems << "the scan passed the defeat binary, so its pass above proves nothing" if defeat_status.success?
+    else
+      list_of_problems << "could not build the defeat binary"
+    end
+  end
+
   unless is_macos
+    if qemu.nil?
+      qemu = fetch_qemu(machine, qemu_directory)
+      cpu_model ||= QEMU_BY_MACHINE.fetch(machine)["cpu"]
+    end
     environment = {"CRYSTAL_PATH" => "lib:#{stdlib}", "CRYSTAL_CACHE_DIR" => File.join(directory, "cache")}
     run = lambda do |list_of_words, expected_output|
       output, status = Open3.capture2e(environment, qemu, "-cpu", cpu_model, *list_of_words, chdir: directory)
