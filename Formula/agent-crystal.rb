@@ -40,8 +40,6 @@ class AgentCrystal < Formula
   depends_on "llvm@21"
   depends_on "pkgconf"
 
-  uses_from_macos "libffi"
-
   resource "boot" do
     boot_version = Version.new("1.20.0-1")
     version boot_version
@@ -123,7 +121,6 @@ class AgentCrystal < Formula
     crystal_build_opts = release_flags + [
       "CRYSTAL_CONFIG_LIBRARY_PATH=#{config_library_path}",
       "CRYSTAL_CONFIG_PATH=#{config_path}",
-      "interpreter=true",
     ]
     crystal_build_opts << "CRYSTAL_CONFIG_BUILD_COMMIT=#{Utils.git_short_head}" if build.head?
 
