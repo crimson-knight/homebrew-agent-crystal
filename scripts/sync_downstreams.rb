@@ -227,7 +227,7 @@ module DownstreamSync
 
       list_of_rules.each do |rule|
         line.to_enum(:scan, rule.pattern).map { Regexp.last_match }.each do |match|
-          new_token = rule.has_a_replacement? ? replacement_for(match[0], rule) : "(#{rule.label}; pin it by hand)"
+          new_token = rule.has_a_replacement? ? replacement_for(match, list_of_rules) : "(#{rule.label}; pin it by hand)"
           list_of_stale_pins << StalePin.new(file: file, line_number: line_number, old_token: match[0], new_token: new_token)
         end
       end
@@ -235,11 +235,17 @@ module DownstreamSync
     list_of_stale_pins
   end
 
-  # The token a matched pin becomes. The keg and bottle file rules look behind the token
-  # (agent-crystal/, agent-crystal-), so they cannot match it alone; their replacement holds
-  # no back reference, so it is the new token as it stands.
-  def replacement_for(token, rule)
-    rule.new_token.include?("\\") ? token.sub(rule.pattern, rule.new_token) : rule.new_token
+  # The token a matched pin becomes, as rewrite_pins writes it: every rule applies to the
+  # whole line in order, so a version pin that the keg rule then extends shows its final
+  # package version. The text before and after the token rewrites the same way on its own,
+  # so what lies between is the new token.
+  def replacement_for(match, list_of_rules)
+    rewritten = rewrite_pins(match.pre_match + match[0] + match.post_match, list_of_rules)
+    before = rewrite_pins(match.pre_match, list_of_rules)
+    after = rewrite_pins(match.post_match, list_of_rules)
+    return match[0] unless rewritten.start_with?(before) && rewritten.end_with?(after) && rewritten.size >= before.size + after.size
+
+    rewritten[before.size, rewritten.size - before.size - after.size]
   end
 
   def rewrite_pins(text, list_of_rules)
@@ -371,7 +377,7 @@ module DownstreamSync
   end
 
   def sync_branch_name(current_release)
-    "agent-crystal-#{current_release.version}-sync"
+    "agent-crystal-#{current_release.package_version}-sync"
   end
 
   # Every problem that keeps a downstream behind the current release, as text lines.
@@ -434,14 +440,14 @@ module DownstreamSync
     pull_request_in_use = list_of_pull_requests.find { |pull_request| %w[OPEN MERGED].include?(pull_request.fetch("state")) }
     return puts("PR      #{repository}: #{pull_request_in_use.fetch("url")} (#{pull_request_in_use.fetch("state").downcase})") if pull_request_in_use
 
-    title = "Build on agent-crystal #{current_release.version}"
+    title = "Build on agent-crystal #{current_release.package_version}"
     if remote_branch_exists?(repository, branch)
       if list_of_pull_requests.any?
         raise SyncRefused, "#{repository}: #{branch} has only a closed pull request; reopen it or delete the branch, then rerun."
       end
 
       url = run_command("gh", "pr", "create", "-R", repository, "--base", downstream.fetch("branch"), "--head", branch,
-        "--title", title, "--body", "Moves this repository to crimson-knight/crystal v#{current_release.version} (branch pushed by an earlier sync run).").strip
+        "--title", title, "--body", "Moves this repository to crimson-knight/crystal v#{current_release.version}, agent-crystal #{current_release.package_version} (branch pushed by an earlier sync run).").strip
       return puts("PR      #{repository}: #{url} (from the branch an earlier run pushed)")
     end
 
@@ -472,7 +478,7 @@ module DownstreamSync
 
     after_merge_note = downstream["bottles_workflow"] ? " After this merges, `ruby scripts/sync_downstreams.rb bottles` starts #{downstream["bottles_workflow"]} on #{downstream.fetch("branch")}, which publishes the rebuilt bottles." : ""
     body = <<~BODY
-      Moves this repository to crimson-knight/crystal v#{current_release.version}: compiler commit #{current_release.source_commit}, source archive sha256 #{current_release.archive_sha256}, bottles at crimson-knight/homebrew-agent-crystal #{current_release.bottles_commit}.
+      Moves this repository to crimson-knight/crystal v#{current_release.version}, agent-crystal #{current_release.package_version}: compiler commit #{current_release.source_commit}, source archive sha256 #{current_release.archive_sha256}, bottles at crimson-knight/homebrew-agent-crystal #{current_release.bottles_commit}.
 
       #{list_of_changes.map { |change| "- #{change}" }.join("\n")}
 
@@ -554,7 +560,7 @@ module DownstreamSync
     downstream_rules_by_repository = list_of_downstreams.each_with_object({}) do |downstream, rules_by_repository|
       rules_by_repository[downstream.fetch("repository")] = list_of_downstream_tap_rules(downstream, current_release)
     end
-    puts "Release #{current_release.version}: compiler #{current_release.source_commit}, " \
+    puts "Release #{current_release.package_version}: compiler #{current_release.source_commit}, " \
          "archive #{current_release.archive_sha256}, bottles #{current_release.bottles_commit}"
     case mode
     when "plan"
@@ -565,7 +571,7 @@ module DownstreamSync
         warn "#{behind_count} downstream(s) still build on an earlier release; the release is not done."
         exit 1
       end
-      puts "Every downstream builds on #{current_release.version}."
+      puts "Every downstream builds on #{current_release.package_version}."
     when "sync"
       list_of_refusals = sync_downstreams(list_of_downstreams, current_release, list_of_release_rules,
         downstream_rules_by_repository, work_directory)

@@ -137,6 +137,24 @@ class SyncDownstreamsTest < Minitest::Test
     assert DownstreamSync.formula_names_compiler?(twice, second_revision)
   end
 
+  def test_each_revision_gets_its_own_sync_branch
+    first_revision = DownstreamSync::Release.new(version: "1.22.3-incremental-6", revision: 1)
+    second_revision = DownstreamSync::Release.new(version: "1.22.3-incremental-6", revision: 2)
+    assert_equal "agent-crystal-1.22.3-incremental-6_1-sync", DownstreamSync.sync_branch_name(first_revision)
+    assert_equal "agent-crystal-1.22.3-incremental-6_2-sync", DownstreamSync.sync_branch_name(second_revision)
+    assert_equal "agent-crystal-1.22.3-incremental-6-sync", DownstreamSync.sync_branch_name(CURRENT_RELEASE)
+  end
+
+  def test_a_keg_pin_of_an_earlier_version_reports_the_token_the_rewrite_writes
+    current = DownstreamSync::Release.new(version: "1.22.3-incremental-6", source_commit: CURRENT_RELEASE.source_commit,
+      bottles_commit: "c" * 40, archive_sha256: "a" * 64, bottle_sha256_by_tag: {}, revision: 2)
+    rules = DownstreamSync.list_of_release_rules(current, [BOTTLED_EARLIER_RELEASE])
+    text = "keg: Cellar/agent-crystal/1.22.3-incremental-4/bin\n"
+    list_of_stale_pins = DownstreamSync.list_of_stale_pins_in("file", text, rules)
+    assert_equal [["1.22.3-incremental-4", "1.22.3-incremental-6_2"]], list_of_stale_pins.map { |pin| [pin.old_token, pin.new_token] }
+    assert_equal "keg: Cellar/agent-crystal/1.22.3-incremental-6_2/bin\n", DownstreamSync.rewrite_pins(text, rules)
+  end
+
   def test_revision_zero_adds_no_package_version_rules
     assert_empty DownstreamSync.list_of_package_version_rules(CURRENT_RELEASE)
   end
