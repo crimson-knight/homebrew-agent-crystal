@@ -17,6 +17,14 @@ class AgentCrystal < Formula
     regex(/^v?(\d+(?:\.\d+)+(?:-[A-Za-z0-9.-]+)?)$/i)
   end
 
+  bottle do
+    root_url "https://github.com/crimson-knight/homebrew-agent-crystal/releases/download/agent-crystal-1.22.3-incremental-8"
+    rebuild 1
+    sha256 cellar: :any, arm64_tahoe:  "5d44c8da0270f1111987651388c3c3943ca5fd4e5e6eca2ca267274aa08a3626"
+    sha256 cellar: :any, arm64_linux:  "a829c19f409b4a7e7830914899f32987aa45a7ac5e60075c396d93b7e78e816e"
+    sha256 cellar: :any, x86_64_linux: "8a2a0c749123a5b9d21ecb5ec5aaad64fc5260eb055d372ec6570092d61cdacc"
+  end
+
   depends_on "cmake" => :build
   # The test builds programs with -Duse_pcre2 -Duse_libyaml and -Duse_gmp to prove
   # each C library is one flag away, and one program that requires "openssl".
