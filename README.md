@@ -138,6 +138,15 @@ building with that flag:
 
 When one is missing, the compiler's link error names the flag and the command.
 
+On Linux, programs carry no run path (RPATH or RUNPATH): they load libc, libm and
+libgcc_s from the system's folders, through the system's loader. A program built
+with one of the flags above gives itself Homebrew's library folder as its run path,
+so it finds that library when it runs:
+
+```bash
+LD_RUN_PATH="$(brew --prefix)/lib" crystal-alpha build -Duse_pcre2 app.cr
+```
+
 A program that requires `"openssl"` itself links the OpenSSL that pkg-config
 finds as `libssl`, from the first folder on the compiler's library path that
 holds it. On macOS that is the OpenSSL Homebrew links into its prefix (openssl@4

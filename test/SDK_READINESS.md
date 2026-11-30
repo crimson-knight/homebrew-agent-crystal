@@ -76,6 +76,10 @@ formula provenance and result acceptance independently.
 `passed: true` applies to this readiness scope. The result explicitly retains false
 values for full native-provider, frozen-dependency and customer-device acceptance.
 
+Linux kegs before 1.22.3-incremental-8 revision 2 export a static `LD_RUN_PATH` in the
+wrapper; from that revision on, the Linux wrapper is the Darwin template and programs carry
+no Homebrew run path (crimson-knight/homebrew-agent-crystal#43). The OpenSSL consumer, which
+opts into Homebrew's OpenSSL, names the runtime roster in `LD_RUN_PATH` for its build.
 The SDK product preserves an admitted Homebrew wrapper's static Linux `LD_RUN_PATH`
 when its bootstrap intentionally delegates to the hash-admitted compiler backend.
 The prepared allocation-counter `CRYSTAL_PATH` overlay stays authoritative. The

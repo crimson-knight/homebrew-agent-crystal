@@ -55,7 +55,7 @@ jobs:
           provider = pathlib.Path(sys.executable).resolve()
           sys.argv = [str(source),
               "--driver", "test/sdk_install_qualification.py",
-              "--driver-sha256", "5edada502a1d2d32173bc581a8d2259b6957a39c85052a0f3c443c89467d1a85",
+              "--driver-sha256", "ba6ff78758c74ae59d33f284573f3fb9f4c77141549e611ca1e1b5f1cf832126",
               "--source-sha256", expected_source,
               "--python-sha256", hashlib.sha256(provider.read_bytes()).hexdigest(),
               "--python-version", platform.python_version(),
@@ -138,7 +138,7 @@ jobs:
           import sys
 
           source = pathlib.Path("test/sdk_cpu_diagnostic.py").resolve()
-          expected = "912617bb8d7378da64095caa0e06e998ad12a222ed5f485b44894db4923ccc0f"
+          expected = "1e6e91b18a87134badfbcb819803f62beb97cc26f62bde7c97879184d9373ec8"
           if hashlib.sha256(source.read_bytes()).hexdigest() != expected:
               raise SystemExit("CPU diagnostic source SHA-256 mismatch")
           provider = pathlib.Path(sys.executable).resolve()
@@ -170,11 +170,11 @@ jobs:
           sys.argv = [str(source),
               "--source-sha256", expected,
               "--driver", "test/sdk_install_qualification.py",
-              "--driver-sha256", "5edada502a1d2d32173bc581a8d2259b6957a39c85052a0f3c443c89467d1a85",
+              "--driver-sha256", "ba6ff78758c74ae59d33f284573f3fb9f4c77141549e611ca1e1b5f1cf832126",
               "--linux-reader", "test/linux_projection_identity.py",
               "--linux-reader-sha256", "aa8d0764cc36fc1be2136d8b6649dc2d44bdbc093e60ab8321e9a1649ff2a6eb",
               "--source-lock", "test/sdk_source_lock.json",
-              "--source-lock-sha256", "99dbaf1047b801286debc7a200c3d938b334caddc08d96fd1e32d487013b1536",
+              "--source-lock-sha256", "a82f6cb5f985268b8e0e8b2c8d65aabe329e073f6022f4f2f7512d0951b4e464",
               "--python-sha256", hashlib.sha256(provider.read_bytes()).hexdigest(),
               "--repository", str(pathlib.Path.cwd()),
               "--output", str(pathlib.Path(os.environ["RUNNER_TEMP"]) / "linux-native-projection")]

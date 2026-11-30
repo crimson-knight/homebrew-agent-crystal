@@ -144,11 +144,35 @@ class RuntimePathControls(unittest.TestCase):
             root, prefix, metadata, manifest, paths = self.fixture(temporary)
             value = SDK.runtime_dependency_identity(metadata, prefix, root)
             compiler, stdlib = prefix / 'libexec/agent-crystal-bin', prefix / 'share/agent-crystal/src'
-            wrapper = '#!/bin/bash\nCRYSTAL_PATH="lib:' + str(stdlib) + '" LD_RUN_PATH="${LD_RUN_PATH:+${LD_RUN_PATH}:}' + ':'.join(paths) + '" exec "' + str(compiler) + '"  "$@"\n'
+            wrapper = '#!/bin/bash\nCRYSTAL_PATH="lib:' + str(stdlib) + '" exec "' + str(compiler) + '"  "$@"\n'
+            with_run_path = wrapper.replace('" exec', '" LD_RUN_PATH="${LD_RUN_PATH:+${LD_RUN_PATH}:}' + ':'.join(paths) + '" exec')
             for alias in ('acrystal', 'agent-crystal', 'crystal-alpha'):
                 SDK.verify_wrapper(wrapper, compiler, stdlib, root, 'Linux', lambda: value)
                 with self.assertRaises(SDK.QualificationError):
-                    SDK.verify_wrapper(wrapper.replace(':'.join(paths), str(root / 'lib')), compiler, stdlib, root, 'Linux', value)
+                    SDK.verify_wrapper(with_run_path, compiler, stdlib, root, 'Linux', value)
+
+    def test_kegs_before_revision2_of_incremental8_keep_the_run_path_template(self):
+        self.assertTrue(SDK.linux_wrapper_sets_run_path('1.21.0-incremental-1'))
+        self.assertTrue(SDK.linux_wrapper_sets_run_path('1.22.3-incremental-7'))
+        self.assertTrue(SDK.linux_wrapper_sets_run_path('1.22.3-incremental-8'))
+        self.assertTrue(SDK.linux_wrapper_sets_run_path('1.22.3-incremental-8_1'))
+        self.assertFalse(SDK.linux_wrapper_sets_run_path('1.22.3-incremental-8_2'))
+        self.assertFalse(SDK.linux_wrapper_sets_run_path('1.22.3-incremental-9'))
+        self.assertFalse(SDK.linux_wrapper_sets_run_path('1.23.0-incremental-1'))
+        self.assertFalse(SDK.linux_wrapper_sets_run_path('HEAD-a7c844b'))
+
+    def test_earlier_kegs_still_require_their_exact_run_path_roster(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root, prefix, metadata, manifest, paths = self.fixture(temporary)
+            value = SDK.runtime_dependency_identity(metadata, prefix, root)
+            stdlib = prefix / 'share/agent-crystal/src'
+            compiler = root / 'Cellar/agent-crystal/1.22.3-incremental-8_1/libexec/agent-crystal-bin'
+            wrapper = '#!/bin/bash\nCRYSTAL_PATH="lib:' + str(stdlib) + '" LD_RUN_PATH="${LD_RUN_PATH:+${LD_RUN_PATH}:}' + ':'.join(paths) + '" exec "' + str(compiler) + '"  "$@"\n'
+            SDK.verify_wrapper(wrapper, compiler, stdlib, root, 'Linux', value)
+            for changed in (wrapper.replace(':'.join(paths), str(root / 'lib')),
+                            wrapper.replace(' LD_RUN_PATH="${LD_RUN_PATH:+${LD_RUN_PATH}:}' + ':'.join(paths) + '"', '')):
+                with self.subTest(changed=changed), self.assertRaises(SDK.QualificationError):
+                    SDK.verify_wrapper(changed, compiler, stdlib, root, 'Linux', value)
 
     def test_metadata_collection_uses_original_runner_with_45_second_limit(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -180,7 +204,7 @@ class RuntimePathControls(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root, prefix, metadata, manifest, paths = self.fixture(temporary)
             compiler, stdlib = prefix / 'libexec/agent-crystal-bin', prefix / 'share/agent-crystal/src'
-            wrapper = '#!/bin/bash\nCRYSTAL_PATH="lib:' + str(stdlib) + '" LD_RUN_PATH="${LD_RUN_PATH:+${LD_RUN_PATH}:}' + str(root / 'lib') + '" exec "' + str(compiler) + '"  "$@"\n'
+            wrapper = '#!/bin/bash\nCRYSTAL_PATH="lib:' + str(stdlib) + '" exec "' + str(compiler) + '"  "$@"\n'
             for context in (None, lambda: None):
                 with self.assertRaisesRegex(SDK.QualificationError, 'Qualified revision2'):
                     SDK.verify_wrapper(wrapper, compiler, stdlib, root, 'Linux', context)
@@ -207,10 +231,12 @@ class RuntimePathControls(unittest.TestCase):
             root = Path(temporary).resolve(); private = root / 'private'; private.mkdir(); output = root / 'output'; output.mkdir()
             readelf = root / 'readelf'; readelf.write_bytes(b'synthetic metadata provider')
             calls = []
+            environments = {}
             class Runner:
                 writers_confirmed_retired = True
                 def run(self, label, argv, **settings):
                     calls.append((label, settings['seconds']))
+                    environments[label] = settings['environment']
                     if label == 'crypto-consumer-build':
                         Path(argv[-1]).write_bytes(b'\x7fELFsynthetic')
                     if label == 'crypto-consumer-runtime':
@@ -222,9 +248,10 @@ class RuntimePathControls(unittest.TestCase):
             with mock.patch.object(SDK.shutil, 'which', return_value=str(readelf)):
                 if failure or mutate_provider or live_writer:
                     with self.assertRaises(SDK.QualificationError):
-                        SDK.exercise_crypto_consumer(Runner(), root / 'crystal-alpha', private, output, {})
+                        SDK.exercise_crypto_consumer(Runner(), root / 'crystal-alpha', private, output, {}, '/ordinary/brew/lib')
                 else:
-                    SDK.exercise_crypto_consumer(Runner(), root / 'crystal-alpha', private, output, {})
+                    SDK.exercise_crypto_consumer(Runner(), root / 'crystal-alpha', private, output, {}, '/ordinary/brew/lib')
+            self.observed_environments = environments
             value = json.loads((output / 'CRYPTO_CONSUMER.json').read_text())
             if live_writer:
                 self.assertFalse((output / 'CRYPTO_CONSUMER.bin').exists())
@@ -236,6 +263,12 @@ class RuntimePathControls(unittest.TestCase):
         value, calls = self.consumer()
         self.assertTrue(value['passed'])
         self.assertEqual(calls, [('crypto-consumer-format', 15), ('crypto-consumer-build', 120), ('crypto-consumer-elf', 10), ('crypto-consumer-runtime', 10)])
+
+    def test_only_the_crypto_build_names_the_opt_in_run_path(self):
+        self.consumer()
+        self.assertEqual(self.observed_environments['crypto-consumer-build']['LD_RUN_PATH'], '/ordinary/brew/lib')
+        for label in ('crypto-consumer-format', 'crypto-consumer-elf', 'crypto-consumer-runtime'):
+            self.assertNotIn('LD_RUN_PATH', self.observed_environments[label])
 
     def test_mocked_original_crypto_loader_failure_retains_exact_binary_and_error(self):
         value, calls = self.consumer(failure=True)
@@ -291,7 +324,7 @@ class RuntimePathControls(unittest.TestCase):
             compiler = prefix / 'libexec/agent-crystal-bin'; compiler.parent.mkdir(); compiler.write_bytes(b'synthetic compiler')
             (prefix / 'bin').mkdir(); (root / 'bin').mkdir()
             stdlib = prefix / 'share/agent-crystal/src'; stdlib.mkdir()
-            wrapper = '#!/bin/bash\nCRYSTAL_PATH="lib:' + str(stdlib) + '" LD_RUN_PATH="${LD_RUN_PATH:+${LD_RUN_PATH}:}' + ':'.join(paths) + '" exec "' + str(compiler) + '"  "$@"\n'
+            wrapper = '#!/bin/bash\nCRYSTAL_PATH="lib:' + str(stdlib) + '" exec "' + str(compiler) + '"  "$@"\n'
             mapping = {}
             for alias in ('acrystal', 'agent-crystal', 'crystal-alpha'):
                 actual = prefix / 'bin' / alias; actual.write_text(wrapper)
