@@ -82,6 +82,16 @@ when this formula moves. In order:
    green on both platforms.
 3. Publish the bottles (`gh workflow run bottles.yml ...`, above) and wait for
    verify-bottles.yml to pass.
+   Then run the Amber vision gate against those bottles:
+   `gh workflow run vision-gate.yml -R amberframework/amber_cli -f compiler_version=<version> -f tap_commit=<40-hex commit of this tap that carries the bottle block>`.
+   On macOS arm64, ARM64 Linux and x86-64 Linux it installs this formula from
+   that commit, builds every app the released Amber CLI generates (sqlite, pg and
+   mysql, each with and without `--tls`, with a scaffold and a mailer) with
+   `--release --no-debug` only, and requires each app to link only the OS layer,
+   carry nothing from PCRE2, libyaml, zlib, libiconv, GMP, OpenSSL or libsqlite3,
+   serve HTTPS and reach its database over TLS 1.3, and complete a Post round
+   trip. It checks crystal-alpha, amber and minecart the same way. Move no
+   downstream until all three `Vision gate <target>` jobs are green.
 4. In a full clone of this tap with main pulled (the script refuses a shallow or
    stale one), move every downstream to the release. `gh` must be signed in with
    the `workflow` scope, because the pull requests edit workflows.
