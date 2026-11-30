@@ -138,8 +138,7 @@ class AgentCrystal < Formula
     (lib/"crystal").mkpath
 
     # The library folders of this keg's runtime dependencies on Linux, recorded for the
-    # SDK readiness check and for a program that links Homebrew C libraries and names
-    # them in LD_RUN_PATH (see the caveats). The wrapper exports none of them.
+    # SDK readiness check. The wrapper exports none of them.
     if OS.linux?
       list_of_library_paths = runtime_library_paths
       (pkgshare/"runtime_library_paths.txt").write(list_of_library_paths.join("\n") + "\n")
@@ -200,8 +199,9 @@ class AgentCrystal < Formula
         -Devloop=libevent    brew install libevent
         -Duse_gmp            brew install gmp   (kept for this release only)
       When one is missing, the compiler's link error names the flag and the command.
-      On Linux, a program built with one of these flags finds the library at run time
-      through the run path you give it; programs carry no Homebrew run path otherwise:
+      On Linux, programs carry no run path. A program that links a Homebrew C library
+      (one of these flags, require "openssl", or a shard that links one) finds it at
+      run time through the run path you give it, for build, run and spec alike:
         LD_RUN_PATH="#{HOMEBREW_PREFIX}/lib" crystal-alpha build -Duse_pcre2 app.cr
 
       TLS (HTTP::Client, HTTP::Server#bind_tls, WebSockets), Digest, OAuth and
@@ -330,6 +330,10 @@ class AgentCrystal < Formula
   end
 
   test do
+    # `brew test` exports LD_RUN_PATH with Homebrew's library folders on Linux. Clear it,
+    # so each program below carries only the run path the wrapper and the test give it.
+    ENV.delete("LD_RUN_PATH")
+
     assert_match "Crystal", shell_output("#{bin}/acrystal --version")
     assert_match "Crystal", shell_output("#{bin}/agent-crystal --version")
     assert_match "Crystal", shell_output("#{bin}/crystal-alpha --version")
@@ -352,13 +356,17 @@ class AgentCrystal < Formula
     refute_match(/libgc\b/, list_of_shared_libraries)
     assert_equal "heap block size: #{gc_heap_block_size}\n", shell_output("./gc_block_size")
 
-    # On Linux the program carries no run path and uses the system's loader, so it
-    # loads its libraries from the system's folders only, never from Homebrew's.
-    if OS.linux?
-      dynamic_section_and_headers = shell_output("readelf -W -d -l gc_block_size")
+    # On Linux a default program carries no run path and uses the system's loader, so
+    # it loads its libraries from the system's folders only, never from Homebrew's.
+    assert_system_loader_only = lambda do |program|
+      next unless OS.linux?
+
+      dynamic_section_and_headers = shell_output("readelf -W -d -l #{program}")
       refute_match(/\((?:RPATH|RUNPATH)\)/, dynamic_section_and_headers)
-      assert_match %r{\[Requesting program interpreter: /lib\S*/ld-linux\S*\.so\.\d+\]}, dynamic_section_and_headers
+      assert_match %r{\[Requesting program interpreter: /lib(?:64)?/ld-linux-[\w-]+\.so\.\d+\]},
+                   dynamic_section_and_headers
     end
+    assert_system_loader_only.call("gc_block_size")
 
     # The compiler's own collector starts its heap with 64 blocks.
     compiler_first_heap_kib = compiler_gc_heap_block_size * 64 / 1024
@@ -380,6 +388,7 @@ class AgentCrystal < Formula
     system bin/"crystal-alpha", "build", "engines.cr", "-o", "engines_default"
     assert_equal "Regex::MicaEngine 1,22 3000\n", shell_output("./engines_default")
     refute_match(/libpcre|libyaml/, shell_output("#{library_listing} engines_default"))
+    assert_system_loader_only.call("engines_default")
     with_env(LD_RUN_PATH: opt_in_run_path) do
       system bin/"crystal-alpha", "build", "-Duse_pcre2", "-Duse_libyaml", "engines.cr", "-o", "engines_c"
     end
@@ -398,6 +407,7 @@ class AgentCrystal < Formula
     system bin/"crystal-alpha", "build", "big_numbers.cr", "-o", "big_numbers_default"
     assert_equal expected_big_numbers, shell_output("./big_numbers_default")
     refute_match(/libgmp/, shell_output("#{library_listing} big_numbers_default"))
+    assert_system_loader_only.call("big_numbers_default")
     with_env(LD_RUN_PATH: opt_in_run_path) do
       system bin/"crystal-alpha", "build", "-Duse_gmp", "big_numbers.cr", "-o", "big_numbers_gmp"
     end
@@ -415,6 +425,7 @@ class AgentCrystal < Formula
     system bin/"crystal-alpha", "build", "no_openssl.cr", "-o", "no_openssl"
     assert_equal "ba7816bf8f01cfea Crystal::Beryl::TLS::Context::Client\n", shell_output("./no_openssl")
     refute_match(/libssl|libcrypto/, shell_output("#{library_listing} no_openssl"))
+    assert_system_loader_only.call("no_openssl")
 
     # A program that requires "openssl" links the OpenSSL the caveats point it at:
     # openssl@3's bindings (LibSSL::OPENSSL_VERSION, the version pkg-config reports)
