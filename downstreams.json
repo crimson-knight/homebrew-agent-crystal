@@ -112,6 +112,17 @@
         "tooling/runner-toolchain/release_manifest.json",
         "tooling/toolchain_pins.json"
       ]
+    },
+    {
+      "repository": "amberframework/amber_game_kit",
+      "branch": "main",
+      "what_it_ships": "the Amber Game Kit: its toolchain lock pins this tap commit, the agent-crystal keg revision and bottle sha256s, and the wasm32 library tarball built with this compiler",
+      "sync": "by_hand",
+      "how_to_sync": "In toolchain.lock.json move crystal_alpha.tap_commit, pkg_version and bottle_sha256 to the new release, rebuild and publish the wasm32-wasi-libs tarball for it (list_of_archives wasm32_libraries url, version and sha256, and toolchain_version), recheck list_of_homebrew_dependencies against the new formula's runtime dependencies, then run tooling/verify_toolchain.rb and the kit CI. .github/actions/kit-toolchain/action.yml installs from the lock and changes only when its install steps do.",
+      "list_of_pin_files": [
+        "toolchain.lock.json",
+        ".github/actions/kit-toolchain/action.yml"
+      ]
     }
   ]
 }
