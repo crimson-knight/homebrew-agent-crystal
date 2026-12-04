@@ -132,7 +132,8 @@ when this formula moves. In order:
    `ruby scripts/sync_downstreams.rb bottles`, and wait for each tap's
    verify-bottles.yml to pass.
 6. Do the `by_hand` repositories, each as its `how_to_sync` says, in this order:
-   amber, deck_designer, the premium template and Drafting Room first; agentc-mdm
+   amber, amber_cli (its compiler pins; its AMBER_CLI_TAP_COMMIT after step 5),
+   deck_designer, the premium template and Drafting Room first; agentc-mdm
    after step 5, because it pins the rebuilt amber_cli, minecart and engram
    bottles; cluster_health last, once agentc-mdm's rollout has reached every Mac.
 7. `ruby scripts/sync_downstreams.rb check` exits 0 only when no pin file names
