@@ -1,11 +1,10 @@
 class AgentCrystal < Formula
   desc "AgentC-enhanced Crystal compiler with incremental compilation and WASM support"
   homepage "https://github.com/crimson-knight/crystal/tree/incremental-compilation"
-  url "https://github.com/crimson-knight/crystal/archive/refs/tags/v1.22.3-incremental-8.tar.gz"
-  version "1.22.3-incremental-8"
-  sha256 "00ec184aa828f702071226ccf033725a88184dc57e0861adc524dc62ef5d35d3"
+  url "https://github.com/crimson-knight/crystal/archive/refs/tags/v1.22.3-incremental-9.tar.gz"
+  version "1.22.3-incremental-9"
+  sha256 "6797f1a7987c4f020bbb245f91f6f10b645f434fc475d90a6cdd0cbdc0be97de"
   license "Apache-2.0"
-  revision 2
 
   # Install `stable`: it is the tagged release tarball verified by the sha256 above.
   # `head` follows the moving tip of the incremental-compilation branch with no hash,
@@ -15,14 +14,6 @@ class AgentCrystal < Formula
   livecheck do
     url "https://github.com/crimson-knight/crystal/releases"
     regex(/^v?(\d+(?:\.\d+)+(?:-[A-Za-z0-9.-]+)?)$/i)
-  end
-
-  bottle do
-    root_url "https://github.com/crimson-knight/homebrew-agent-crystal/releases/download/agent-crystal-1.22.3-incremental-8"
-    rebuild 1
-    sha256 cellar: :any, arm64_tahoe:  "d628c7fa7411288bfda74ebcf0334a5ca176a9a881e02dde3285a94ad8122222"
-    sha256 cellar: :any, arm64_linux:  "b1259853ce0e83e36a060dd72a78f151e6079f4884a1dc624a7886aa5bab8c37"
-    sha256 cellar: :any, x86_64_linux: "5130ffa29d413538ea0017a54c062040027fa8e343ae0fa1a550f74dd9f5ac00"
   end
 
   depends_on "cmake" => :build
@@ -39,8 +30,6 @@ class AgentCrystal < Formula
   depends_on "pcre2" => :test
   depends_on "llvm@21"
   depends_on "pkgconf"
-
-  uses_from_macos "libffi"
 
   resource "boot" do
     boot_version = Version.new("1.20.0-1")
@@ -123,7 +112,6 @@ class AgentCrystal < Formula
     crystal_build_opts = release_flags + [
       "CRYSTAL_CONFIG_LIBRARY_PATH=#{config_library_path}",
       "CRYSTAL_CONFIG_PATH=#{config_path}",
-      "interpreter=true",
     ]
     crystal_build_opts << "CRYSTAL_CONFIG_BUILD_COMMIT=#{Utils.git_short_head}" if build.head?
 
