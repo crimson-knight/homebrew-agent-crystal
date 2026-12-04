@@ -90,8 +90,11 @@ compiler_prefix = `brew --prefix #{COMPILER}`.strip
 crystal_alpha = File.join(compiler_prefix, "bin", "crystal-alpha")
 
 # --- Dispatched functions, from the source the bottle was built from -----------------
-standard_library = File.join(compiler_prefix, "share", "agent-crystal", "src", "crystal")
-list_of_source_directories = [File.join(standard_library, "vendor", "beryl"), File.join(standard_library, "big_num")]
+# The whole standard library: its run-time dispatch sits in more than one place (Beryl,
+# BigNum and, from incremental-9, the BMI2 UTF-8 validator in unicode/), as
+# check_keg_cpu_floor.rb reads it for the compiler.
+standard_library = File.join(compiler_prefix, "share", "agent-crystal", "src")
+list_of_source_directories = [standard_library]
 full_formula_name = "#{TAP}/#{formula_name}"
 run!("brew", "fetch", "--quiet", "--build-from-source", full_formula_name)
 source_archive = `brew --cache --build-from-source #{full_formula_name}`.strip
