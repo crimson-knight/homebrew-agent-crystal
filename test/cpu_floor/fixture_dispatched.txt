@@ -1,0 +1,12 @@
+Fixture::Kernels :: double_into
+Fixture::Kernels :: sum_wide
+Fixture::Kernels :: relay
+Fixture::Kernels :: known_defect
+Beryl::Crypto::V1::RivestShamirAdleman::PrivateKey # *
+Beryl::Crypto::V1::RivestShamirAdleman::PublicKey # *
+Beryl::Crypto::V1::MontgomeryMultiplicationWithIntegerFusedMultiplyAdd::PublicModulus # *
+Beryl::Crypto::V1::ChaCha20WithVectorInstructions # *
+Grant::SQLiteEngine::Varint :: decode_long_with_bit_extract
+MyGrant::SQLiteEngine::Varint :: decode_long_with_bit_extract
+<asm> mulx
+<asm> vpxor

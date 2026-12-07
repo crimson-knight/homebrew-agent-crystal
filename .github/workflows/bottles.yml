@@ -1,0 +1,172 @@
+name: Bottles
+
+# Builds prebuilt bottles of the formula's current version on macOS arm64, Linux
+# arm64 and Linux x86_64, publishes them as assets of the tap release
+# agent-crystal-<version>, writes the bottle block (each bottle pinned by sha256)
+# into the formula, and pushes to main, then runs verify-bottles.yml on that commit. The SDK checks pin the formula without its
+# bottle block, so this commit keeps every reviewed pin. A last job installs from the tap on each platform and requires that
+# Homebrew poured the bottle.
+#
+# Run it after every version change of the formula (autobump starts it):
+#   gh workflow run bottles.yml -R crimson-knight/homebrew-agent-crystal --ref main
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: bottles
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_FROM_API: 1
+  FORMULA: crimson-knight/agent-crystal/agent-crystal
+
+jobs:
+  build:
+    name: "${{ matrix.os }} bottle"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        os:
+          - macos-26
+          - ubuntu-24.04-arm
+          - ubuntu-24.04
+    steps:
+      - name: Check out tap
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@4790763c0a3ba4036f72634dc079c4a7dfcd4878
+
+      - name: Register tap checkout
+        run: |
+          brew tap --custom-remote crimson-knight/agent-crystal "$PWD"
+          # Homebrew 7 loads formulae from a non-official tap only once they are trusted.
+          brew trust --formula "$FORMULA"
+
+      - name: Build for bottling
+        run: brew install --build-bottle "$FORMULA"
+
+      - name: Write the bottle
+        run: |
+          VERSION=$(brew info --json=v2 "$FORMULA" | ruby -rjson -e 'puts JSON.parse(STDIN.read)["formulae"][0]["versions"]["stable"]')
+          mkdir -p bottles && cd bottles
+          brew bottle --json \
+            --root-url="https://github.com/crimson-knight/homebrew-agent-crystal/releases/download/agent-crystal-${VERSION}" \
+            "$FORMULA"
+          ls -l
+
+      # --build-bottle leaves out the post-install step, so the ECR seed is built
+      # here, after the bottle is written, and the bottle carries no seed.
+      - name: Post-install and formula test
+        run: |
+          brew install pcre2 libyaml gmp openssl@3
+          brew postinstall "$FORMULA"
+          brew test "$FORMULA"
+
+      # Every binary in the keg, the post-install ECR seed included, must run on the
+      # oldest CPU the bottle serves: a static scan at the core2 (x86_64), armv8.0
+      # (arm64 Linux) or apple-m1 (macOS) floor, and on Linux runs under qemu with a
+      # core2duo or cortex-a53 CPU. See scripts/check_keg_cpu_floor.rb.
+      # The keg on disk is the one just bottled, so a bottle that fails is never published.
+      - name: Check the keg runs on the oldest CPU
+        timeout-minutes: 30
+        run: ruby scripts/check_keg_cpu_floor.rb "$FORMULA"
+
+      - name: Keep the bottle
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bottle-${{ matrix.os }}
+          path: bottles/
+          if-no-files-found: error
+
+  publish:
+    name: Publish bottles and pin them in the formula
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      commit: ${{ steps.push.outputs.commit }}
+    steps:
+      - name: Check out tap
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@4790763c0a3ba4036f72634dc079c4a7dfcd4878
+
+      - name: Register tap checkout
+        run: |
+          brew tap --custom-remote crimson-knight/agent-crystal "$PWD"
+          brew trust --formula "$FORMULA"
+
+      - name: Collect bottles
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: bottle-*
+          path: bottles
+          merge-multiple: true
+
+      - name: Check each bottle against its sha256 and name it for upload
+        run: ruby scripts/prepare_bottle_assets.rb bottles
+
+      - name: Publish the release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$(cat bottles/release_tag.txt)
+          # The tap checkout is registered with Homebrew, which changes its remotes, so
+          # gh is told the repository.
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" bottles/upload/* -R "$GITHUB_REPOSITORY" --clobber
+            # A revision adds its bottles to the version's release; its rows join the notes.
+            gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json body --jq .body > bottles/earlier_notes.md
+            printf "\n" >> bottles/earlier_notes.md
+            cat bottles/release_notes.md >> bottles/earlier_notes.md
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file bottles/earlier_notes.md
+          else
+            gh release create "$TAG" bottles/upload/* -R "$GITHUB_REPOSITORY" --title "$TAG bottles" --notes-file bottles/release_notes.md
+          fi
+
+      - name: Write the bottle block
+        run: |
+          brew bottle --merge --write --no-commit bottles/*.bottle.json
+          # On macOS the registered tap is this checkout, so the file is already here.
+          TAPPED_FORMULA="$(brew --repository crimson-knight/agent-crystal)/Formula/agent-crystal.rb"
+          [ "$TAPPED_FORMULA" -ef Formula/agent-crystal.rb ] || cp "$TAPPED_FORMULA" Formula/agent-crystal.rb
+          grep -q "^  bottle do" Formula/agent-crystal.rb
+          ruby test/runtime_library_paths_formula_test.rb
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s test -p 'test_sdk_*.py'
+          git diff --stat
+
+      - name: Commit and push
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/agent-crystal.rb
+          git commit -m "$(cat bottles/release_tag.txt): bottles for $(cat bottles/bottle_tags.txt)"
+          # Registering the checkout as a tap repoints its origin and drops the
+          # credentials checkout stored, so push to GitHub by URL with the job token.
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: publish
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify-bottles.yml
+    with:
+      ref: ${{ needs.publish.outputs.commit }}

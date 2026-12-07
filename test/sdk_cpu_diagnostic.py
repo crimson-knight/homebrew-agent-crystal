@@ -15,8 +15,8 @@ import struct
 import time
 
 FIXTURE = b"puts 40 + 2\n"
-DRIVER_SHA256 = "d63a6dae115a58fa1fb4330203f219a429b6f3dcbe7ade36054ad847dd76a227"
-LOCK_SHA256 = "be119c899d9a7fcdf2b606df1106f2377b31852f4afdc6528e22ee07c3078d6f"
+DRIVER_SHA256 = "ba6ff78758c74ae59d33f284573f3fb9f4c77141549e611ca1e1b5f1cf832126"
+LOCK_SHA256 = "199897e214b7f4c9170aa7a01d5ac2748c99bdd8d653782026ce4e45159f2bcb"
 MAXIMUM_SECONDS = 240
 MAXIMUM_RAW_BYTES = 32 * 1024**2
 MAXIMUM_BINARY_BYTES = 16 * 1024**2
@@ -39,6 +39,17 @@ def digest(path):
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             result.update(block)
     return result.hexdigest()
+
+
+def formula_digest(path):
+    """SHA-256 of a formula without its bottle block, the form the source lock pins.
+
+    bottles.yml rewrites the bottle block on every release, so the installed and
+    checkout formulae carry one that the lock's formula_sha256 leaves out.
+    """
+    text = pathlib.Path(path).read_text()
+    text = re.sub(r"^  bottle do\n.*?^  end\n\n", "", text, count=1, flags=re.M | re.S)
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def write_json(path, value):
@@ -280,7 +291,7 @@ def qualify(arguments):
         result["filtered_homebrew_metadata_control"] = receipt_control(filtered, output, driver, lock)
         result["homebrew_context_control_scope"] = "Same lexical brew entrypoint and argv; ordinary versus compiler-filtered metadata environment"
         for formula in (prefix / ".brew/agent-crystal.rb", repository / "Formula/agent-crystal.rb"):
-            require(digest(formula) == lock["formula_sha256"], "Exact installed and checkout formula source required")
+            require(formula_digest(formula) == lock["formula_sha256"], "Exact installed and checkout formula source required")
             protected[str(formula)] = digest(formula)
         shutil.copyfile(prefix / "INSTALL_RECEIPT.json", output / "INSTALL_RECEIPT.json")
         protected[str(prefix / "INSTALL_RECEIPT.json")] = digest(prefix / "INSTALL_RECEIPT.json")

@@ -31,6 +31,7 @@ jobs:
         run: |
           ruby test/install_test.rb
           ruby test/runtime_library_paths_formula_test.rb
+          ruby test/sync_downstreams_test.rb
 
       - name: Test SDK source and result validation
         timeout-minutes: 2
@@ -54,7 +55,7 @@ jobs:
           provider = pathlib.Path(sys.executable).resolve()
           sys.argv = [str(source),
               "--driver", "test/sdk_install_qualification.py",
-              "--driver-sha256", "d63a6dae115a58fa1fb4330203f219a429b6f3dcbe7ade36054ad847dd76a227",
+              "--driver-sha256", "ba6ff78758c74ae59d33f284573f3fb9f4c77141549e611ca1e1b5f1cf832126",
               "--source-sha256", expected_source,
               "--python-sha256", hashlib.sha256(provider.read_bytes()).hexdigest(),
               "--python-version", platform.python_version(),
@@ -74,9 +75,24 @@ jobs:
       - name: Audit formula
         run: brew audit --strict --online crimson-knight/agent-crystal/agent-crystal
 
+      # --build-bottle builds from source the way bottles.yml does (build.bottle?, so the
+      # compiler gets the baseline --mcpu and Homebrew compiles C for its bottle floor),
+      # which the CPU floor check below needs; it leaves out the post-install step, so
+      # that runs next.
       - name: Install formula
         id: formula_source_install
-        run: brew install --build-from-source crimson-knight/agent-crystal/agent-crystal
+        run: |
+          brew install --build-bottle crimson-knight/agent-crystal/agent-crystal
+          brew postinstall crimson-knight/agent-crystal/agent-crystal
+
+      # The formula test builds with -Duse_pcre2 -Duse_libyaml and -Duse_gmp and
+      # links one program against openssl@3 (its test dependencies), and the SDK
+      # checks build Grant programs that use BigDecimal (on Crystal::BigNum by
+      # default) and SQLite, and one program that requires "openssl". The formula
+      # leaves these libraries to the programs that ask for them, so CI installs
+      # them here.
+      - name: Install the libraries the tests build with
+        run: brew install pcre2 libyaml gmp openssl@3 sqlite
 
       - name: Smoke test commands
         run: |
@@ -88,6 +104,14 @@ jobs:
 
       - name: Run formula tests
         run: brew test crimson-knight/agent-crystal/agent-crystal
+
+      # Every binary in the keg, the post-install ECR seed included, must run on the
+      # oldest CPU the bottle serves: a static scan at the core2 (x86_64), armv8.0
+      # (arm64 Linux) or apple-m1 (macOS) floor, and on Linux runs under qemu with a
+      # core2duo or cortex-a53 CPU. See scripts/check_keg_cpu_floor.rb.
+      - name: Check the keg runs on the oldest CPU
+        timeout-minutes: 30
+        run: ruby scripts/check_keg_cpu_floor.rb crimson-knight/agent-crystal/agent-crystal
 
       - name: Smoke test installer script
         id: ordinary_installer_round_trip
@@ -114,7 +138,7 @@ jobs:
           import sys
 
           source = pathlib.Path("test/sdk_cpu_diagnostic.py").resolve()
-          expected = "aa6626c9fdca4a3bc9c3276084a8015d2075fa3eb5bff4a1bebcbd0846ddb2e5"
+          expected = "a902718b5137963830d0207023fce62b8ea02dbb4cc9b94b68cd99772022e0b9"
           if hashlib.sha256(source.read_bytes()).hexdigest() != expected:
               raise SystemExit("CPU diagnostic source SHA-256 mismatch")
           provider = pathlib.Path(sys.executable).resolve()
@@ -139,18 +163,18 @@ jobs:
           import os
 
           source = pathlib.Path("test/linux_native_projection.py").resolve()
-          expected = "97996926be4679731f8f71c6ba1f5474b015451116c107a76b8cf2f01fb55e17"
+          expected = "41e2203fb1109eb28c1bb15cc13e28d4df76708409b134f819fbdf7ab6e7a89b"
           if hashlib.sha256(source.read_bytes()).hexdigest() != expected:
               raise SystemExit("Native projection collector source SHA-256 mismatch")
           provider = pathlib.Path(sys.executable).resolve()
           sys.argv = [str(source),
               "--source-sha256", expected,
               "--driver", "test/sdk_install_qualification.py",
-              "--driver-sha256", "d63a6dae115a58fa1fb4330203f219a429b6f3dcbe7ade36054ad847dd76a227",
+              "--driver-sha256", "ba6ff78758c74ae59d33f284573f3fb9f4c77141549e611ca1e1b5f1cf832126",
               "--linux-reader", "test/linux_projection_identity.py",
               "--linux-reader-sha256", "aa8d0764cc36fc1be2136d8b6649dc2d44bdbc093e60ab8321e9a1649ff2a6eb",
               "--source-lock", "test/sdk_source_lock.json",
-              "--source-lock-sha256", "be119c899d9a7fcdf2b606df1106f2377b31852f4afdc6528e22ee07c3078d6f",
+              "--source-lock-sha256", "199897e214b7f4c9170aa7a01d5ac2748c99bdd8d653782026ce4e45159f2bcb",
               "--python-sha256", hashlib.sha256(provider.read_bytes()).hexdigest(),
               "--repository", str(pathlib.Path.cwd()),
               "--output", str(pathlib.Path(os.environ["RUNNER_TEMP"]) / "linux-native-projection")]

@@ -1,0 +1,4 @@
+# Reviewed exceptions for the fixtures (run_gate_tests.rb passes it with --reviewed), in
+# the format of scripts/cpu_floor_reviewed.txt.
+init-flag Grant::SQLiteEngine::Varint::decode_long_with_bit_extract< BMI1,BMI2,LZCNT,MOVBE Grant::SQLiteEngine::ProcessorKernels::X86_64_V3 -- fixture: its callers test the flag __crystal_main computes from those CPUID bits
+known-defect Fixture::Kernels::known_defect< SSSE3 -- fixture: runs pshufb with no check

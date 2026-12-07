@@ -35,6 +35,17 @@ def sha256(path):
         return digest.hexdigest()
 
 
+def formula_sha256(path):
+    """SHA-256 of the formula without its bottle block.
+
+    The Bottles workflow writes that block after each release; the reviewed
+    formula is everything else, so publishing bottles keeps this pin.
+    """
+    text = pathlib.Path(path).read_text()
+    text = re.sub(r"^  bottle do\n.*?^  end\n\n", "", text, count=1, flags=re.M | re.S)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def write_json(path, value):
     pathlib.Path(path).write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
 
@@ -202,6 +213,36 @@ def collect_runtime_dependency_identity(runner, brew, prefix, brew_root, output,
     return value
 
 
+def formula_revision_of_install(install_name):
+    """Homebrew names a revised keg <version>_<revision>; an unrevised keg has revision 0."""
+    match = re.fullmatch(r".+_([1-9][0-9]*)", install_name)
+    return int(match.group(1)) if match else 0
+
+
+# Kegs of 1.21.0-incremental-1 from before formula revision 2 shipped a Linux wrapper without an
+# independently verified runtime identity. Every later keg requires one, including a later
+# version whose formula revision starts again at 0.
+LEGACY_LINUX_KEGS_WITHOUT_RUNTIME_IDENTITY = ("1.21.0-incremental-1", "1.21.0-incremental-1_1")
+
+
+def requires_linux_runtime_identity(install_name):
+    return install_name not in LEGACY_LINUX_KEGS_WITHOUT_RUNTIME_IDENTITY
+
+
+# From 1.22.3-incremental-8 formula revision 2 on, the Linux wrapper exports no LD_RUN_PATH,
+# so the programs it builds carry no Homebrew RUNPATH (crimson-knight/homebrew-agent-crystal#43);
+# its template is the Darwin one. Earlier kegs append their runtime roster to LD_RUN_PATH.
+# A keg name this pattern does not read (a HEAD build) is held to the run-path-free template.
+FIRST_LINUX_KEG_WITHOUT_RUN_PATH = (1, 22, 3, 8, 2)
+
+
+def linux_wrapper_sets_run_path(install_name):
+    match = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)-incremental-([0-9]+)(?:_([1-9][0-9]*))?", install_name)
+    if match is None:
+        return False
+    return tuple(int(part or 0) for part in match.groups()) < FIRST_LINUX_KEG_WITHOUT_RUN_PATH
+
+
 def verify_wrapper(wrapper, compiler, stdlib, homebrew_prefix, system, runtime_identity=None):
     require(system in ("Linux", "Darwin"), "Wrapper platform requires a reviewed template")
     for path in (compiler, stdlib, homebrew_prefix):
@@ -211,14 +252,15 @@ def verify_wrapper(wrapper, compiler, stdlib, homebrew_prefix, system, runtime_i
     if system == "Linux":
         if callable(runtime_identity):
             runtime_identity = runtime_identity()
-        require(compiler.parent.parent.name != "1.21.0-incremental-1_2" or runtime_identity is not None, "Qualified revision2 Linux wrapper requires independently verified runtime identity")
+        require(not requires_linux_runtime_identity(compiler.parent.parent.name) or runtime_identity is not None, "Qualified revision2 Linux wrapper requires independently verified runtime identity")
         if runtime_identity is not None:
             verify_runtime_dependency_identity(runtime_identity)
         paths = runtime_identity["library_paths"] if runtime_identity is not None else [str(homebrew_prefix / "lib")]
         require(paths == sorted(set(paths)) and paths and str(homebrew_prefix / "lib") in paths, "Exact canonical runtime library path roster required")
         for path in paths:
             literal_runtime_path(path)
-        parts.append(re.escape('LD_RUN_PATH="${LD_RUN_PATH:+${LD_RUN_PATH}:}' + ":".join(paths) + '"'))
+        if linux_wrapper_sets_run_path(compiler.parent.parent.name):
+            parts.append(re.escape('LD_RUN_PATH="${LD_RUN_PATH:+${LD_RUN_PATH}:}' + ":".join(paths) + '"'))
     parts.extend(["exec", re.escape('"' + str(compiler) + '"'), re.escape('"$@"')])
     pattern = r"\A#!/bin/bash\n" + r"[ \t]+".join(parts) + r"[ \t]*\n\Z"
     require(re.fullmatch(pattern, wrapper) is not None,
@@ -256,7 +298,16 @@ CRYPTO_CONSUMER = b'require "openssl"\n\ndigest = OpenSSL::Digest.new("SHA256")\
 CRYPTO_EXPECTED = hashlib.sha256(b"atlas-runtime").hexdigest() + "\n"
 
 
-def exercise_crypto_consumer(runner, wrapper, private, output, environment):
+def crypto_build_environment(environment, private, run_path):
+    build_environment = dict(environment, CRYSTAL_CACHE_DIR=str(private / "crypto-cache"))
+    if run_path is not None:
+        build_environment["LD_RUN_PATH"] = run_path
+    return build_environment
+
+
+def exercise_crypto_consumer(runner, wrapper, private, output, environment, run_path=None):
+    """Builds and runs a program that requires "openssl". It links Homebrew's OpenSSL, so on
+    Linux it names the runtime roster in LD_RUN_PATH, the opt-in the formula's caveats show."""
     source, binary = private / "crypto_consumer.cr", private / "crypto_consumer"
     source.write_bytes(CRYPTO_CONSUMER)
     (output / "CRYPTO_CONSUMER.cr").write_bytes(CRYPTO_CONSUMER)
@@ -271,7 +322,7 @@ def exercise_crypto_consumer(runner, wrapper, private, output, environment):
     try:
         runner.run("crypto-consumer-format", [wrapper, "tool", "format", "--check", "--no-color", source], cwd=private, environment=environment, seconds=15)
         stdout, errors = runner.run("crypto-consumer-build", [wrapper, "build", "--no-color", "--error-on-warnings", "-Dwithout_mt", "--threads", "1", source, "-o", binary],
-                                    cwd=private, environment=dict(environment, CRYSTAL_CACHE_DIR=str(private / "crypto-cache")), seconds=120)
+                                    cwd=private, environment=crypto_build_environment(environment, private, run_path), seconds=120)
         require(not stdout and not errors, "Cryptographic consumer compilation requires GREEN")
         require(binary.is_file() and not binary.is_symlink() and binary.stat().st_size <= 20 * 1024**2, "Bounded ordinary cryptographic consumer ELF required")
         before = sha256(binary)
@@ -579,7 +630,7 @@ def qualify(output, lock):
         require(len(manifest_rows) == 1, "SDK source lock requires its unique bundle manifest")
         bundle_manifest_sha256 = manifest_rows[0]["sha256"]
         repository = pathlib.Path(__file__).resolve().parent.parent
-        require(sha256(repository / "Formula/agent-crystal.rb") == lock["alpha"]["formula_sha256"], "Alpha formula differs from its accepted source")
+        require(formula_sha256(repository / "Formula/agent-crystal.rb") == lock["alpha"]["formula_sha256"], "Alpha formula differs from its accepted source")
         brew = shutil.which("brew")
         require(brew is not None, "Ordinary Homebrew installation is required")
         prefix_text, _ = runner.run("brew-prefix", [brew, "--prefix", "agent-crystal"], cwd=source, seconds=45)
@@ -589,7 +640,7 @@ def qualify(output, lock):
         receipt_text, _ = runner.run("brew-receipt", [brew, "info", "--json=v2", "agent-crystal"], cwd=source, seconds=45)
         receipt = json.loads(receipt_text)["formulae"]
         verify_formula_receipt(receipt, lock["alpha"])
-        require(sha256(prefix / ".brew/agent-crystal.rb") == lock["alpha"]["formula_sha256"], "Installed formula source differs")
+        require(formula_sha256(prefix / ".brew/agent-crystal.rb") == lock["alpha"]["formula_sha256"], "Installed formula source differs")
         shutil.copyfile(prefix / ".brew/agent-crystal.rb", output / "INSTALLED_FORMULA.rb")
         shutil.copyfile(prefix / "INSTALL_RECEIPT.json", output / "INSTALL_RECEIPT.json")
         package_inputs = {str(path): sha256(path) for path in (repository / "Formula/agent-crystal.rb", prefix / ".brew/agent-crystal.rb", prefix / "INSTALL_RECEIPT.json", pathlib.Path(__file__), pathlib.Path(__file__).with_name("sdk_source_lock.json"))}
@@ -653,7 +704,7 @@ def qualify(output, lock):
         installed = verify_bundle(bundle, bundle_manifest_sha256)
         write_json(output / "INSTALLED_BUNDLE_BEFORE.json", installed)
         if platform.system() == "Linux":
-            exercise_crypto_consumer(runner, entrypoint, private, output, environment)
+            exercise_crypto_consumer(runner, entrypoint, private, output, environment, ":".join(runtime_identity["library_paths"]))
         for label, flags in (("default-specs", []), ("without-mt-specs", ["-Dwithout_mt"])):
             environment["CRYSTAL_CACHE_DIR"] = str(private / label / "cache")
             stdout, stderr = runner.run(label, [ruby_launcher, bundle / "scripts/budget.rb", "spec", "-Dfiber_allocation_tally", *flags],
