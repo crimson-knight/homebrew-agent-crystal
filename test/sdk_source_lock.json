@@ -996,14 +996,14 @@
     ]
   },
   "alpha": {
-    "formula_sha256": "eeab9561019a0bc8974eb238ecc4f4152bbbf66dfda2da5eafee90928b101bfb",
-    "source_version": "1.22.3-incremental-9",
+    "formula_sha256": "e4637290786cdbfe0db23b2f3d3bdab08b6887e11b08f9671d544faee664f22e",
+    "source_version": "1.22.3-incremental-10",
     "formula_revision": 0,
-    "installed_package_version": "1.22.3-incremental-9",
-    "source_commit": "63ec60fcf7c4601169dc83d28faae346edf14e3d",
-    "source_archive_sha256": "6797f1a7987c4f020bbb245f91f6f10b645f434fc475d90a6cdd0cbdc0be97de",
-    "stdlib_sha256": "48f7b88b0ad789fd276d0e74191902dd17affc732b96f7b550d5900c7175fb56",
-    "stdlib_file_count": 2051,
+    "installed_package_version": "1.22.3-incremental-10",
+    "source_commit": "895eb1e7a188b3c9596caec44ba5b301221356bc",
+    "source_archive_sha256": "bb1b4585c26e9ecdd6f7f5f6061011a2af0fbdef8afaebed5daa49f72cf0fbd6",
+    "stdlib_sha256": "651c2a3f3ab9d14d4591824d36e03fbac2fe9a861a5fc16c8e48c2296acabbc6",
+    "stdlib_file_count": 2071,
     "stdlib_directory_aliases": {
       "lib_c/aarch64-android": "aarch64-linux-android",
       "lib_c/aarch64-ios": "aarch64-darwin",
