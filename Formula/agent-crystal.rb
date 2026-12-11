@@ -39,6 +39,13 @@ class AgentCrystal < Formula
   depends_on "llvm@21"
   depends_on "pkgconf"
 
+  on_linux do
+    depends_on "lld@21" => :build
+  end
+
+  PGO_SPLIT_PARTS = 8
+  PGO_WORKLOAD_SHA256 = "5bcd9cc0b3bc24fcc435bf829568ffa0a306bfebbb228f91f74232fc8c5d35ba".freeze
+
   resource "boot" do
     boot_version = Version.new("1.20.0-1")
     version boot_version
@@ -91,37 +98,39 @@ class AgentCrystal < Formula
     stdlib_install_dir = pkgshare
 
     # Build bdw-gc with Homebrew's `bdw-gc` formula options as static libraries, and
-    # run the collector's own tests against each block size: one in libexec/gc for
-    # the programs the compiler builds, and, where the compiler is better served by
-    # another block size, one linked into the compiler alone.
+    # run the collector's own tests against each block size: libexec/gc keeps the
+    # baseline collector optimization so user executables stay byte-identical, while
+    # the compiler's own collector is compiled at -O3 (and then PGO + ThinLTO).
     build_collector(gc_heap_block_size, libexec/"gc")
-    compiler_gc_lib = gc_lib
-    if compiler_gc_heap_block_size != gc_heap_block_size
+    ENV.O3 do
       build_collector(compiler_gc_heap_block_size, buildpath/"gc-compiler")
-      compiler_gc_lib = buildpath/"gc-compiler/lib"
     end
+    compiler_gc_lib = buildpath/"gc-compiler/lib"
 
     # The compiler's collector comes first at build time; the programs' collector
     # comes first in the installed compiler's default library path. The linker takes
     # the first folder that holds a libgc.
     ENV.prepend_path "CRYSTAL_LIBRARY_PATH", compiler_gc_lib
 
-    config_library_path = [
-      "\\$$ORIGIN/#{gc_lib.relative_path_from(crystal_install_dir)}",
-      "\\$$ORIGIN/#{HOMEBREW_PREFIX.relative_path_from(crystal_install_dir)}/lib",
+    runtime_config_library_path = [
+      "$ORIGIN/#{gc_lib.relative_path_from(crystal_install_dir)}",
+      "$ORIGIN/#{HOMEBREW_PREFIX.relative_path_from(crystal_install_dir)}/lib",
     ].join(":")
-    config_path = "\\$$ORIGIN/#{stdlib_install_dir.relative_path_from(crystal_install_dir)}/src"
+    runtime_config_path = "$ORIGIN/#{stdlib_install_dir.relative_path_from(crystal_install_dir)}/src"
+    config_library_path = runtime_config_library_path.gsub("$ORIGIN", "\\$$ORIGIN")
+    config_path = runtime_config_path.gsub("$ORIGIN", "\\$$ORIGIN")
 
     # Bottles pour on any CPU of their platform, so the compiler is built for the
     # oldest one (see #baseline_cpu) instead of the CPU of the build machine.
     compiler_flags = ["--no-debug"]
     compiler_flags += ["--mcpu", baseline_cpu] if build.bottle?
-    release_flags = ["release=true", "FLAGS=#{compiler_flags.join(" ")}"]
-    crystal_build_opts = release_flags + [
+    stage1_build_opts = [
+      "FLAGS=--no-debug",
       "CRYSTAL_CONFIG_LIBRARY_PATH=#{config_library_path}",
       "CRYSTAL_CONFIG_PATH=#{config_path}",
     ]
-    crystal_build_opts << "CRYSTAL_CONFIG_BUILD_COMMIT=#{Utils.git_short_head}" if build.head?
+    build_commit = build.head? ? Utils.git_short_head : ""
+    stage1_build_opts << "CRYSTAL_CONFIG_BUILD_COMMIT=#{build_commit}" if build.head?
 
     # `crystal --version` prints the date in SOURCE_DATE_EPOCH. Homebrew sets it from
     # the time of the build, so pass the release tarball's own date: the version string
@@ -131,9 +140,184 @@ class AgentCrystal < Formula
     ENV["SOURCE_DATE_EPOCH"] = source_date_epoch
 
     (buildpath/".build").mkpath
-    system "make", "deps"
-    system "make", "llvm_ext"
-    system "make", "crystal", *crystal_build_opts
+    ENV.O3 do
+      system "make", "deps"
+      system "make", "llvm_ext"
+      system "make", "crystal", *stage1_build_opts
+    end
+
+    stage1_crystal = buildpath/"stage1/crystal"
+    stage1_crystal.dirname.mkpath
+    mv buildpath/".build/crystal", stage1_crystal
+
+    pgo_dir = buildpath/".pgo"
+    profraw_workload = pgo_dir/"profraw-workload"
+    profraw_self = pgo_dir/"profraw-self"
+    lto_cache = pgo_dir/"lto-cache"
+    [pgo_dir, profraw_workload, profraw_self, lto_cache].each(&:mkpath)
+
+    workload_cr = pgo_dir/"workload.cr"
+    write_and_verify_pgo_workload(workload_cr)
+
+    llvm_cc = (llvm.opt_bin/"clang").to_s
+    llvm_cxx = (llvm.opt_bin/"clang++").to_s
+    target_flags = llvm_target_flags
+    sysroot_flags = if OS.mac? && (sdk = MacOS.sdk_path)
+      ["-isysroot", sdk.to_s]
+    else
+      []
+    end
+    llvm_cxxflags = Utils.safe_popen_read(llvm.opt_bin/"llvm-config", "--cxxflags").split
+    shared_mode = Utils.safe_popen_read(llvm.opt_bin/"llvm-config", "--shared-mode").strip
+    link_mode = if shared_mode == "shared"
+      "--link-shared"
+    else
+      "--link-static"
+    end
+    llvm_linkflags = Utils.safe_popen_read(
+      llvm.opt_bin/"llvm-config", "--ldflags", "--libs", "--system-libs", link_mode
+    ).split
+    llvm_linkflags += OS.mac? ? ["-lc++", "-lm"] : ["-lstdc++", "-lm", "-ldl", "-lpthread"]
+
+    # Emit single-module unoptimized LLVM 21 bitcode via Stage 1 (with DispatchPrune and OwnerShapeSharing).
+    with_env(
+      "CRYSTAL_HAS_WRAPPER"         => "true",
+      "CRYSTAL_CONFIG_BUILD_COMMIT" => build_commit,
+      "CRYSTAL_CONFIG_PATH"         => runtime_config_path,
+      "CRYSTAL_CONFIG_LIBRARY_PATH" => runtime_config_library_path,
+      "CRYSTAL_PATH"                => "lib:src",
+      "CRYSTAL_CACHE_DIR"           => (pgo_dir/"stage2-bc-cache").to_s,
+    ) do
+      system stage1_crystal, "build",
+             "--single-module", "--cross-compile", *compiler_flags,
+             "-Dstrict_multi_assign", "-Dpreview_overload_order",
+             "-Drelease", "-Dwithout_libxml2", "-Dwithout_openssl", "-Dwithout_zlib",
+             "--emit", "llvm-bc",
+             "-o", (pgo_dir/"crystal").to_s,
+             "src/compiler/crystal.cr"
+    end
+
+    system llvm.opt_bin/"llvm-split", "-j", PGO_SPLIT_PARTS.to_s,
+           "-o", (pgo_dir/"part").to_s, (pgo_dir/"crystal.bc").to_s
+
+    # PGO Pass 1: instrument compiler bdw-gc, llvm_ext.cc, and all split Crystal IR parts.
+    gen_flags = ["-O3", *target_flags, "-fprofile-generate=#{profraw_workload}"]
+    build_collector_with_llvm(
+      llvm, compiler_gc_heap_block_size, pgo_dir/"gc-pgo-gen",
+      cflags_release: (gen_flags + ["-w", "-DNDEBUG"]).join(" ")
+    )
+
+    gen_commands = [
+      [llvm_cxx, "-c", *gen_flags, *sysroot_flags, "-w", *llvm_cxxflags,
+       "-o", (pgo_dir/"llvm_ext_gen.o").to_s, "src/llvm/ext/llvm_ext.cc"],
+    ]
+    PGO_SPLIT_PARTS.times do |index|
+      gen_commands << [llvm_cc, "-c", *gen_flags, *sysroot_flags, "-Wno-override-module",
+                       "-x", "ir", (pgo_dir/"part#{index}").to_s,
+                       "-o", (pgo_dir/"gen-#{index}.o").to_s]
+    end
+    run_parallel_commands(gen_commands)
+
+    gen_objs = Array.new(PGO_SPLIT_PARTS) { |index| (pgo_dir/"gen-#{index}.o").to_s }
+    gen_link_extra = if OS.mac?
+      []
+    else
+      ["-fuse-ld=#{formula_opt_bin("lld@21")}/ld.lld",
+       "-Wl,-rpath,#{llvm.opt_lib}", "-Wl,-rpath,#{HOMEBREW_PREFIX}/lib"]
+    end
+    crystal_gen = pgo_dir/"crystal-gen"
+    system llvm_cc, *gen_flags, *sysroot_flags, "-rdynamic", *gen_link_extra,
+           *gen_objs, (pgo_dir/"llvm_ext_gen.o").to_s, (pgo_dir/"gc-pgo-gen/lib/libgc.a").to_s,
+           *llvm_linkflags, "-o", crystal_gen.to_s
+
+    # Balanced 4:1 PGO training: pinned 80-model workload (--release --release-units 8, weight 4) +
+    # compiler Semantic + Codegen pass on src/compiler/crystal.cr (weight 1).
+    train_lib_path = [gc_lib.to_s, ENV["HOMEBREW_LIBRARY_PATHS"]].compact.join(":")
+    train_lib_path = "#{train_lib_path}:#{MacOS.sdk_path}/usr/lib" if OS.mac? && MacOS.sdk_path
+    with_env(
+      "CRYSTAL_PATH"         => "src",
+      "CRYSTAL_LIBRARY_PATH" => train_lib_path,
+      "CRYSTAL_CACHE_DIR"    => (pgo_dir/"train-cache-1").to_s,
+      "LLVM_PROFILE_FILE"    => "#{profraw_workload}/pgo-workload-%p-%m.profraw",
+    ) do
+      system crystal_gen, "build", workload_cr.to_s,
+             "--release", "--release-units", "8", *compiler_flags,
+             "-o", (pgo_dir/"workload-bin").to_s
+      system pgo_dir/"workload-bin"
+    end
+
+    with_env(
+      "CRYSTAL_HAS_WRAPPER" => "true",
+      "CRYSTAL_PATH"        => "lib:src",
+      "CRYSTAL_CACHE_DIR"   => (pgo_dir/"train-cache-2").to_s,
+      "LLVM_PROFILE_FILE"   => "#{profraw_self}/pgo-self-%p-%m.profraw",
+    ) do
+      system crystal_gen, "build", "src/compiler/crystal.cr",
+             "--single-module", "--cross-compile", *compiler_flags,
+             "-Drelease", "-Dstrict_multi_assign", "-Dpreview_overload_order",
+             "-Dwithout_libxml2", "-Dwithout_openssl", "-Dwithout_zlib",
+             "--emit", "llvm-bc", "-o", (pgo_dir/"train-self").to_s
+    end
+
+    workload_profdata = pgo_dir/"workload.profdata"
+    self_profdata = pgo_dir/"self.profdata"
+    merged_profdata = pgo_dir/"crystal.profdata"
+    workload_raw = Dir.glob("#{profraw_workload}/*.profraw")
+    self_raw = Dir.glob("#{profraw_self}/*.profraw")
+    odie "PGO workload training wrote no .profraw files" if workload_raw.empty?
+    odie "PGO self-compile training wrote no .profraw files" if self_raw.empty?
+    system llvm.opt_bin/"llvm-profdata", "merge", "-output=#{workload_profdata}", *workload_raw
+    system llvm.opt_bin/"llvm-profdata", "merge", "-output=#{self_profdata}", *self_raw
+    system llvm.opt_bin/"llvm-profdata", "merge",
+           "-weighted-input=4,#{workload_profdata}",
+           "-weighted-input=1,#{self_profdata}",
+           "-output=#{merged_profdata}"
+
+    # PGO Pass 2 + ThinLTO: compile compiler bdw-gc, llvm_ext.cc, and all split Crystal IR parts.
+    use_flags = [
+      "-O3", *target_flags,
+      "-fprofile-use=#{merged_profdata}",
+      "-Wno-profile-instr-unprofiled", "-Wno-profile-instr-out-of-date",
+      "-flto=thin"
+    ]
+    thinlto_link_flags = if OS.mac?
+      [
+        "-Wl,-lto_library,#{llvm.opt_lib}/libLTO.dylib",
+        "-Wl,-cache_path_lto,#{lto_cache}",
+        "-Wl,-headerpad_max_install_names",
+      ]
+    else
+      [
+        "-fuse-ld=#{formula_opt_bin("lld@21")}/ld.lld",
+        "-Wl,--thinlto-cache-dir=#{lto_cache}",
+        "-Wl,-rpath,#{llvm.opt_lib}",
+        "-Wl,-rpath,#{HOMEBREW_PREFIX}/lib",
+      ]
+    end
+    build_collector_with_llvm(
+      llvm, compiler_gc_heap_block_size, pgo_dir/"gc-pgo-opt",
+      cflags_release: (use_flags + ["-w", "-DNDEBUG"]).join(" "),
+      run_tests:      true,
+      exe_ldflags:    (["-flto=thin"] + thinlto_link_flags).join(" ")
+    )
+
+    opt_commands = [
+      [llvm_cxx, "-c", *use_flags, *sysroot_flags, "-w", *llvm_cxxflags,
+       "-o", (pgo_dir/"llvm_ext_opt.o").to_s, "src/llvm/ext/llvm_ext.cc"],
+    ]
+    PGO_SPLIT_PARTS.times do |index|
+      opt_commands << [llvm_cc, "-c", *use_flags, *sysroot_flags, "-Wno-override-module",
+                       "-x", "ir", (pgo_dir/"part#{index}").to_s,
+                       "-o", (pgo_dir/"opt-#{index}.o").to_s]
+    end
+    run_parallel_commands(opt_commands)
+
+    opt_objs = Array.new(PGO_SPLIT_PARTS) { |index| (pgo_dir/"opt-#{index}.o").to_s }
+    (buildpath/".build").mkpath
+    system llvm_cc, "-O3", *target_flags, *sysroot_flags,
+           "-flto=thin", "-rdynamic", *thinlto_link_flags,
+           *opt_objs, (pgo_dir/"llvm_ext_opt.o").to_s, (pgo_dir/"gc-pgo-opt/lib/libgc.a").to_s,
+           *llvm_linkflags, "-o", (buildpath/".build/crystal").to_s
 
     crystal_install_dir.install ".build/crystal" => "agent-crystal-bin"
     stdlib_install_dir.install "src"
@@ -299,6 +483,360 @@ class AgentCrystal < Formula
     return "apple-m1" if OS.mac?
 
     Hardware::CPU.arm? ? "generic" : "x86-64"
+  end
+
+  def llvm_target_flags
+    return [] unless build.bottle?
+
+    Hardware::CPU.arm? ? ["-mcpu=#{baseline_cpu}"] : ["-march=#{baseline_cpu}"]
+  end
+
+  def build_collector_with_llvm(llvm, block_size, prefix, cflags_release:, run_tests: false, exe_ldflags: nil)
+    tests_flag = run_tests ? "ON" : "OFF"
+    resource("bdw-gc").stage do
+      gc_args = %W[
+        -Denable_cplusplus=ON
+        -Denable_large_config=ON
+        -Dwithout_libatomic_ops=OFF
+        -Dwith_libatomic_ops=OFF
+        -DBUILD_SHARED_LIBS=OFF
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+        -Dbuild_tests=#{tests_flag}
+        -DCMAKE_AR=#{llvm.opt_bin}/llvm-ar
+        -DCMAKE_RANLIB=#{llvm.opt_bin}/llvm-ranlib
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_INSTALL_PREFIX=#{prefix}
+        -DCMAKE_INSTALL_LIBDIR=lib
+        -DCMAKE_C_FLAGS_RELEASE=#{cflags_release}
+        -DCMAKE_CXX_FLAGS_RELEASE=#{cflags_release}
+        -DBUILD_TESTING=#{tests_flag}
+      ]
+      if block_size != 4_096
+        gc_args << "-DCMAKE_C_FLAGS=-DHBLKSIZE=#{block_size}"
+        gc_args << "-DCMAKE_CXX_FLAGS=-DHBLKSIZE=#{block_size}"
+      end
+      gc_args << "-DCMAKE_EXE_LINKER_FLAGS=#{exe_ldflags}" if exe_ldflags
+      if OS.mac? && (sdk = MacOS.sdk_path)
+        gc_args << "-DCMAKE_FIND_FRAMEWORK=LAST"
+        gc_args << "-DCMAKE_OSX_SYSROOT=#{sdk}"
+      end
+
+      with_env(CC: (llvm.opt_bin/"clang").to_s, CXX: (llvm.opt_bin/"clang++").to_s) do
+        system "cmake", "-S", ".", "-B", "build", *gc_args
+        system "cmake", "--build", "build", "-j", ENV.make_jobs.to_s
+        if run_tests
+          system "ctest", "--test-dir", "build",
+                 "--parallel", ENV.make_jobs.to_s,
+                 "--output-on-failure",
+                 "--repeat", "until-pass:3"
+        end
+        system "cmake", "--install", "build"
+      end
+    end
+  end
+
+  def run_parallel_commands(commands)
+    max_workers = [ENV.make_jobs.to_i, 1].max
+    queue = Queue.new
+    commands.each { |command| queue << command }
+    failures = []
+    failure_lock = Mutex.new
+
+    worker_count = [max_workers, commands.length].min
+    workers = Array.new(worker_count) do
+      Thread.new do
+        loop do
+          command = begin
+            queue.pop(true)
+          rescue ThreadError
+            break
+          end
+          ok = system(*command)
+          next if ok
+
+          failure_lock.synchronize { failures << command.join(" ") }
+        end
+      end
+    end
+    workers.each(&:join)
+    odie "parallel compile failed:\n#{failures.join("\n")}" unless failures.empty?
+  end
+
+  def write_and_verify_pgo_workload(path)
+    source = <<~'CRYSTAL'
+      # Pinned PGO training workload for agent-crystal-bin (crystal-alpha).
+      # Uses only zero-C-library standard library modules (Mica Regex/YAML, Beryl TLS/Digest,
+      # Crystal::BigNum, JSON, HTTP, CSV, URI, HTML, Log, OptionParser) so it compiles cleanly
+      # inside Homebrew's build sandbox on macOS arm64, Linux arm64, and Linux x86_64.
+      # Exercises macro expansion, generic instantiation, large class/union hierarchies
+      # (DispatchPrune and OwnerShapeSharing), serialization, routing, exceptions, fibers,
+      # Codegen (crystal), and 8-partition release optimization + name-set/record writes.
+
+      require "big"
+      require "base64"
+      require "csv"
+      require "digest/sha256"
+      require "html"
+      require "http/client"
+      require "http/server"
+      require "json"
+      require "log"
+      require "option_parser"
+      require "uri"
+      require "uuid"
+      require "yaml"
+
+      module PgoWorkload
+        enum Role
+          Admin
+          Editor
+          Viewer
+          Guest
+        end
+
+        enum Status
+          Draft
+          Published
+          Archived
+        end
+
+        struct Timestamp
+          include JSON::Serializable
+          include YAML::Serializable
+
+          getter seconds : Int64
+          getter nanos : Int32
+
+          def initialize(@seconds : Int64, @nanos : Int32 = 0)
+          end
+        end
+
+        abstract class Entity
+          abstract def entity_id : Int64
+          abstract def summary : String
+          abstract def to_row : Array(String)
+          abstract def fingerprint : String
+        end
+
+        # Generate a realistic fleet of serializable models and polymorphic entities to
+        # exercise top-level semantic analysis, macro expansion, union dispatch,
+        # DispatchPrune, OwnerShapeSharing, CodeGenVisitor, and 8-partition release emit.
+        macro define_models(*names)
+          {% for name, idx in names %}
+            class {{name.id}} < Entity
+              include JSON::Serializable
+              include YAML::Serializable
+
+              property id : Int64
+              property title : String
+              property status : Status = Status::Draft
+              property role : Role = Role::Viewer
+              property tags : Array(String) = [] of String
+              property metadata : Hash(String, String) = {} of String => String
+              property created_at : Timestamp = Timestamp.new({{idx + 1_i64}})
+              property weight : Float64 = {{idx + 1}}.5
+              property score : Int32 = {{idx * 7}}
+
+              def initialize(@id : Int64, @title : String)
+              end
+
+              def entity_id : Int64
+                @id
+              end
+
+              def summary : String
+                "{{name.id}}(#{@id}:#{@title}:#{@status}:#{@role}:#{@score})"
+              end
+
+              def to_row : Array(String)
+                ["{{name.id}}", @id.to_s, @title, @status.to_s, @tags.join("|")]
+              end
+
+              def fingerprint : String
+                Digest::SHA256.hexdigest("#{summary}:#{@weight}:#{@created_at.seconds}")
+              end
+
+              def format_detail(prefix : String) : String
+                "#{prefix}/{{name.id}}/#{@id}/#{HTML.escape(@title)}/#{@metadata.size}"
+              end
+            end
+          {% end %}
+        end
+
+        define_models(
+          Account, Activity, Address, AlertRule, Announcement, ApiKey, Application,
+          Article, Attachment, AuditEntry, Badge, BillingCycle, Bookmark, Campaign,
+          Category, ChannelItem, Comment, Contact, Coupon, Customer, Dashboard,
+          Deployment, Device, Document, DomainRecord, DraftItem, Endpoint, EventLog,
+          ExportJob, FeatureFlag, Feedback, Folder, GroupItem, ImportJob, Incident,
+          Integration, Invitation, Invoice, JobRun, LabelItem, LicenseKey, MediaAsset,
+          Membership, Message, MetricPoint, Milestone, Notification, Order,
+          Organization, Payment, Permission, PlanTier, Policy, Product, Profile,
+          Project, Quota, ReleaseNote, Report, Review, RoleBinding, Schedule,
+          SearchIndex, SecretRef, SessionToken, Setting, Shipment, Snippet,
+          Subscription, TagItem, TaskItem, Team, TemplateItem, Ticket, TokenGrant,
+          Topic, UsageRecord, UserRecord, Variant, Webhook
+        )
+
+        class Repository(T)
+          @items = Hash(Int64, T).new
+
+          def store(item : T) : T
+            @items[item.entity_id] = item
+          end
+
+          def find?(id : Int64) : T?
+            @items[id]?
+          end
+
+          def select_matching(pattern : Regex) : Array(T)
+            result = [] of T
+            @items.each_value do |item|
+              result << item if pattern.matches?(item.summary)
+            end
+            result
+          end
+
+          def count : Int32
+            @items.size
+          end
+
+          def summaries : Array(String)
+            @items.values.map(&.summary).sort!
+          end
+        end
+
+        class Router
+          alias Handler = Proc(HTTP::Server::Context, Hash(String, String), Nil)
+
+          @routes = [] of Tuple(String, Regex, Handler)
+
+          def add(method : String, pattern : Regex, &block : HTTP::Server::Context, Hash(String, String) -> Nil)
+            @routes << {method, pattern, block}
+          end
+
+          def dispatch(context : HTTP::Server::Context) : Bool
+            path = context.request.path
+            method = context.request.method
+            @routes.each do |route_method, regex, handler|
+              next unless route_method == method
+              if match = regex.match(path)
+                params = {} of String => String
+                match.named_captures.each do |key, value|
+                  params[key] = value if value
+                end
+                handler.call(context, params)
+                return true
+              end
+            end
+            false
+          end
+        end
+
+        macro register_crud_routes(router, *names)
+          {% for name, idx in names %}
+            {{router}}.add("GET", /\A\/v1\/{{name.id.downcase}}\/(?<id>\d+)\z/) do |context, params|
+              item = {{name.id}}.new(params["id"].to_i64, "{{name.id.downcase}}-#{params["id"]}")
+              context.response.content_type = "application/json"
+              context.response.print(item.to_json)
+            end
+            {{router}}.add("POST", /\A\/v1\/{{name.id.downcase}}\/(?<slug>[a-z0-9-]+)\z/) do |context, params|
+              item = {{name.id}}.new({{idx + 100_i64}}, params["slug"])
+              context.response.content_type = "application/x-yaml"
+              context.response.print(item.to_yaml)
+            end
+          {% end %}
+        end
+
+        def self.run_pipeline(seed : Int64) : String
+          entities = [] of Entity
+          {% for name, idx in [
+            Account, Activity, Address, AlertRule, Announcement, ApiKey, Application,
+            Article, Attachment, AuditEntry, Badge, BillingCycle, Bookmark, Campaign,
+            Category, ChannelItem, Comment, Contact, Coupon, Customer, Dashboard,
+            Deployment, Device, Document, DomainRecord, DraftItem, Endpoint, EventLog,
+            ExportJob, FeatureFlag, Feedback, Folder, GroupItem, ImportJob, Incident,
+            Integration, Invitation, Invoice, JobRun, LabelItem, LicenseKey, MediaAsset,
+            Membership, Message, MetricPoint, Milestone, Notification, Order,
+            Organization, Payment, Permission, PlanTier, Policy, Product, Profile,
+            Project, Quota, ReleaseNote, Report, Review, RoleBinding, Schedule,
+            SearchIndex, SecretRef, SessionToken, Setting, Shipment, Snippet,
+            Subscription, TagItem, TaskItem, Team, TemplateItem, Ticket, TokenGrant,
+            Topic, UsageRecord, UserRecord, Variant, Webhook
+          ] %}
+            entities << {{name.id}}.new(seed + {{idx + 1}}, "{{name.id.downcase}}-#{seed}")
+          {% end %}
+
+          account_repo = Repository(Account).new
+          order_repo = Repository(Order).new
+          product_repo = Repository(Product).new
+          invoice_repo = Repository(Invoice).new
+          ticket_repo = Repository(Ticket).new
+
+          csv_text = CSV.build do |csv|
+            entities.each do |entity|
+              case entity
+              when Account
+                entity.tags << "v1" << "release"
+                entity.metadata["escaped"] = HTML.escape(entity.title)
+                account_repo.store(Account.from_json(entity.to_json))
+              when Order
+                order_repo.store(Order.from_yaml(entity.to_yaml))
+              when Product
+                product_repo.store(Product.from_json(entity.to_json))
+              when Invoice
+                invoice_repo.store(Invoice.from_yaml(entity.to_yaml))
+              when Ticket
+                ticket_repo.store(Ticket.from_json(entity.to_json))
+              end
+              csv.row(entity.to_row)
+            end
+          end
+
+          big_value = (BigInt.new(seed + 3) ** 32) + BigInt.new(entities.size)
+          big_dec = BigDecimal.new("12345.6789") * BigDecimal.new(entities.size)
+          uri = URI.parse("https://example.invalid/api/v1/items?q=#{URI.encode_www_form(entities.first.summary)}")
+          tls_context = HTTP::Client::TLSClientContext.new
+
+          router = Router.new
+          register_crud_routes(
+            router,
+            Account, Article, BillingCycle, Campaign, Customer, Deployment, Document,
+            EventLog, FeatureFlag, Invoice, JobRun, MediaAsset, Membership, Notification,
+            Order, Organization, Payment, Product, Project, Report, SessionToken,
+            Subscription, TaskItem, Team, Ticket, UserRecord, Webhook
+          )
+
+          channel = Channel(String).new(4)
+          spawn do
+            channel.send(Digest::SHA256.hexdigest(csv_text))
+          end
+          spawn do
+            channel.send(Base64.strict_encode(uri.to_s))
+          end
+
+          parts = [channel.receive, channel.receive].sort!
+          token = UUID.random.to_s
+          digests = entities.map(&.fingerprint).first(4).join(",")
+          "#{parts.join(":")}:#{big_value}:#{big_dec}:#{account_repo.count}:#{order_repo.count}:#{product_repo.count}:#{invoice_repo.count}:#{ticket_repo.count}:#{tls_context.class}:#{token.size}:#{digests.size}"
+        end
+      end
+
+      verbose = false
+      seed = 42_i64
+      OptionParser.parse do |parser|
+        parser.on("-v", "--verbose", "Print verbose summary") { verbose = true }
+        parser.on("-s SEED", "--seed=SEED", "Seed value") { |value| seed = value.to_i64 }
+      end
+
+      output = PgoWorkload.run_pipeline(seed)
+      puts output if verbose || ARGV.empty?
+    CRYSTAL
+    path.write(source)
+    actual = Digest::SHA256.file(path).hexdigest
+    return if actual == PGO_WORKLOAD_SHA256
+
+    odie "PGO workload sha256 is #{actual}, expected #{PGO_WORKLOAD_SHA256}"
   end
 
   # Every platform gets the same wrapper. On Linux it exports no LD_RUN_PATH, so the
