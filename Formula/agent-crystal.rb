@@ -197,10 +197,20 @@ class AgentCrystal < Formula
              "src/compiler/crystal.cr"
     end
 
-    system llvm.opt_bin/"llvm-split", "-j", PGO_SPLIT_PARTS.to_s,
-           "-o", (pgo_dir/"part").to_s, (pgo_dir/"crystal.bc").to_s
+    # On macOS, split crystal.bc into 8 modules for parallel PGO + ThinLTO compilation.
+    # On Linux, keep crystal.bc as a single module so Beryl's inline-asm CPUID helper
+    # (ProcessorFeatures::processor_identification) stays intra-module and inlines cleanly
+    # into all cold crypto callers for the x86_64 core2 CPU-floor gate, while still running
+    # ThinLTO across crystal.bc and llvm_ext.cc.
+    ir_parts = if OS.mac?
+      system llvm.opt_bin/"llvm-split", "-j", PGO_SPLIT_PARTS.to_s,
+             "-o", (pgo_dir/"part").to_s, (pgo_dir/"crystal.bc").to_s
+      Array.new(PGO_SPLIT_PARTS) { |index| (pgo_dir/"part#{index}").to_s }
+    else
+      [(pgo_dir/"crystal.bc").to_s]
+    end
 
-    # PGO Pass 1: instrument compiler bdw-gc, llvm_ext.cc, and all split Crystal IR parts.
+    # PGO Pass 1: instrument compiler bdw-gc, llvm_ext.cc, and Crystal IR.
     gen_flags = ["-O3", *target_flags, "-fprofile-generate=#{profraw_workload}"]
     build_collector_with_llvm(
       llvm, compiler_gc_heap_block_size, pgo_dir/"gc-pgo-gen",
@@ -211,14 +221,14 @@ class AgentCrystal < Formula
       [llvm_cxx, "-c", *gen_flags, *sysroot_flags, "-w", *llvm_cxxflags,
        "-o", (pgo_dir/"llvm_ext_gen.o").to_s, "src/llvm/ext/llvm_ext.cc"],
     ]
-    PGO_SPLIT_PARTS.times do |index|
+    ir_parts.each_with_index do |ir_path, index|
       gen_commands << [llvm_cc, "-c", *gen_flags, *sysroot_flags, "-Wno-override-module",
-                       "-x", "ir", (pgo_dir/"part#{index}").to_s,
+                       "-x", "ir", ir_path,
                        "-o", (pgo_dir/"gen-#{index}.o").to_s]
     end
     run_parallel_commands(gen_commands)
 
-    gen_objs = Array.new(PGO_SPLIT_PARTS) { |index| (pgo_dir/"gen-#{index}.o").to_s }
+    gen_objs = Array.new(ir_parts.length) { |index| (pgo_dir/"gen-#{index}.o").to_s }
     gen_link_extra = if OS.mac?
       []
     else
@@ -283,21 +293,26 @@ class AgentCrystal < Formula
     ]
     use_flags = gc_use_flags + ["-flto=thin"]
     if OS.linux?
-      # Keep normal -O3 cold inlining and ThinLTO importing on Linux so unprofiled Beryl
-      # ProcessorFeatures CPUID guards still inline into cold crypto callers for the CPU-floor gate.
+      # Keep normal -O3 cold inlining on Linux so unprofiled Beryl ProcessorFeatures
+      # CPUID guards still inline into cold crypto callers for the CPU-floor gate.
       use_flags += ["-mllvm", "-inline-cold-callsite-threshold=275", "-mllvm", "-inlinecold-threshold=275"]
     end
     thinlto_link_flags = if OS.mac?
+      # llvm-split promotes private Crystal string-constant globals ('...') to non-global
+      # Mach-O symbols whose names can contain raw non-UTF-8 bytes; strip them at link time
+      # while keeping all function symbols intact for check_cpu_floor.rb and backtraces.
+      strip_list = pgo_dir/"strip-string-symbols.list"
+      strip_list.write("_'*\n")
       [
         "-Wl,-lto_library,#{llvm.opt_lib}/libLTO.dylib",
         "-Wl,-cache_path_lto,#{lto_cache}",
+        "-Wl,-non_global_symbols_strip_list,#{strip_list}",
         "-Wl,-headerpad_max_install_names",
       ]
     else
       [
         "-fuse-ld=#{formula_opt_bin("lld@21")}/ld.lld",
         "-Wl,--thinlto-cache-dir=#{lto_cache}",
-        "-Wl,-mllvm,-import-cold-multiplier=1",
         "-Wl,-mllvm,-inline-cold-callsite-threshold=275",
         "-Wl,-mllvm,-inlinecold-threshold=275",
         "-Wl,-rpath,#{llvm.opt_lib}",
@@ -314,28 +329,19 @@ class AgentCrystal < Formula
       [llvm_cxx, "-c", *use_flags, *sysroot_flags, "-w", *llvm_cxxflags,
        "-o", (pgo_dir/"llvm_ext_opt.o").to_s, "src/llvm/ext/llvm_ext.cc"],
     ]
-    PGO_SPLIT_PARTS.times do |index|
+    ir_parts.each_with_index do |ir_path, index|
       opt_commands << [llvm_cc, "-c", *use_flags, *sysroot_flags, "-Wno-override-module",
-                       "-x", "ir", (pgo_dir/"part#{index}").to_s,
+                       "-x", "ir", ir_path,
                        "-o", (pgo_dir/"opt-#{index}.o").to_s]
     end
     run_parallel_commands(opt_commands)
 
-    opt_objs = Array.new(PGO_SPLIT_PARTS) { |index| (pgo_dir/"opt-#{index}.o").to_s }
+    opt_objs = Array.new(ir_parts.length) { |index| (pgo_dir/"opt-#{index}.o").to_s }
     (buildpath/".build").mkpath
     system llvm_cc, "-O3", *target_flags, *sysroot_flags,
            "-flto=thin", "-rdynamic", *thinlto_link_flags,
            *opt_objs, (pgo_dir/"llvm_ext_opt.o").to_s, (pgo_dir/"gc-pgo-opt/lib/libgc.a").to_s,
            *llvm_linkflags, "-o", (buildpath/".build/crystal").to_s
-
-    # llvm-split promotes cross-partition private Crystal string literal globals ('...') to
-    # hidden ELF symbols whose names can contain raw non-UTF-8 bytes (e.g. radix tables in
-    # crystal/big_num/radix.cr). Strip those promoted string-constant labels from .symtab
-    # so the final binary matches single-module builds and stays clean for llvm-objdump.
-    if OS.linux?
-      system llvm.opt_bin/"llvm-objcopy", "--wildcard", "--strip-symbol='*",
-             (buildpath/".build/crystal").to_s
-    end
 
     crystal_install_dir.install ".build/crystal" => "agent-crystal-bin"
     stdlib_install_dir.install "src"

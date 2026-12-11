@@ -139,7 +139,7 @@ jobs:
           import sys
 
           source = pathlib.Path("test/sdk_cpu_diagnostic.py").resolve()
-          expected = "839743f923bec0e7897922e0b344b548ac6c8050ef684dc5de150ac9145bf47e"
+          expected = "56bc11b648578dad2459e2929cfeed899ed04b3aba3f0f5fa19fc36e9c0c0e81"
           if hashlib.sha256(source.read_bytes()).hexdigest() != expected:
               raise SystemExit("CPU diagnostic source SHA-256 mismatch")
           provider = pathlib.Path(sys.executable).resolve()
@@ -175,7 +175,7 @@ jobs:
               "--linux-reader", "test/linux_projection_identity.py",
               "--linux-reader-sha256", "aa8d0764cc36fc1be2136d8b6649dc2d44bdbc093e60ab8321e9a1649ff2a6eb",
               "--source-lock", "test/sdk_source_lock.json",
-              "--source-lock-sha256", "21207425790b63d95431a75673be82df17372852c4d711c520cd2c07ea78a40b",
+              "--source-lock-sha256", "971f0b6c1942ef3630dd4f7a7eefa477f76d7f44a968e229b48ba1912a02b9cc",
               "--python-sha256", hashlib.sha256(provider.read_bytes()).hexdigest(),
               "--repository", str(pathlib.Path.cwd()),
               "--output", str(pathlib.Path(os.environ["RUNNER_TEMP"]) / "linux-native-projection")]
