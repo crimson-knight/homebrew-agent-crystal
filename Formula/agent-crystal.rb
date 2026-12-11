@@ -551,10 +551,11 @@ class AgentCrystal < Formula
           rescue ThreadError
             break
           end
-          ok = system(*command)
-          next if ok
-
-          failure_lock.synchronize { failures << command.join(" ") }
+          begin
+            system(*command)
+          rescue ErrorDuringExecution => e
+            failure_lock.synchronize { failures << "#{command.join(" ")}: #{e.message}" }
+          end
         end
       end
     end
