@@ -996,7 +996,7 @@
     ]
   },
   "alpha": {
-    "formula_sha256": "216a32368eae18e30ca9fff5b2af0f15bd96bdf6582e35138041e320ccc3d41a",
+    "formula_sha256": "a8d49f0d497ad9ed781c58acfbd02aa10115eaf8e8d5177a9382a936277e52f5",
     "source_version": "1.22.3-incremental-10",
     "formula_revision": 0,
     "installed_package_version": "1.22.3-incremental-10",

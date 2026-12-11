@@ -282,6 +282,11 @@ class AgentCrystal < Formula
       "-Wno-profile-instr-unprofiled", "-Wno-profile-instr-out-of-date"
     ]
     use_flags = gc_use_flags + ["-flto=thin"]
+    if OS.linux?
+      # Keep normal -O3 cold inlining and ThinLTO importing on Linux so unprofiled Beryl
+      # ProcessorFeatures CPUID guards still inline into cold crypto callers for the CPU-floor gate.
+      use_flags += ["-mllvm", "-inline-cold-callsite-threshold=275", "-mllvm", "-inlinecold-threshold=275"]
+    end
     thinlto_link_flags = if OS.mac?
       [
         "-Wl,-lto_library,#{llvm.opt_lib}/libLTO.dylib",
@@ -292,6 +297,9 @@ class AgentCrystal < Formula
       [
         "-fuse-ld=#{formula_opt_bin("lld@21")}/ld.lld",
         "-Wl,--thinlto-cache-dir=#{lto_cache}",
+        "-Wl,-mllvm,-import-cold-multiplier=1",
+        "-Wl,-mllvm,-inline-cold-callsite-threshold=275",
+        "-Wl,-mllvm,-inlinecold-threshold=275",
         "-Wl,-rpath,#{llvm.opt_lib}",
         "-Wl,-rpath,#{HOMEBREW_PREFIX}/lib",
       ]
