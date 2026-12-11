@@ -273,13 +273,15 @@ class AgentCrystal < Formula
            "-weighted-input=1,#{self_profdata}",
            "-output=#{merged_profdata}"
 
-    # PGO Pass 2 + ThinLTO: compile compiler bdw-gc, llvm_ext.cc, and all split Crystal IR parts.
-    use_flags = [
+    # PGO Pass 2 + ThinLTO: compile compiler bdw-gc with PGO at -O3 (without LTO, which
+    # breaks bdw-gc conservative stack/static-root scanning on macOS arm64), and compile
+    # llvm_ext.cc + all split Crystal IR parts with PGO + ThinLTO.
+    gc_use_flags = [
       "-O3", *target_flags,
       "-fprofile-use=#{merged_profdata}",
-      "-Wno-profile-instr-unprofiled", "-Wno-profile-instr-out-of-date",
-      "-flto=thin"
+      "-Wno-profile-instr-unprofiled", "-Wno-profile-instr-out-of-date"
     ]
+    use_flags = gc_use_flags + ["-flto=thin"]
     thinlto_link_flags = if OS.mac?
       [
         "-Wl,-lto_library,#{llvm.opt_lib}/libLTO.dylib",
@@ -296,9 +298,8 @@ class AgentCrystal < Formula
     end
     build_collector_with_llvm(
       llvm, compiler_gc_heap_block_size, pgo_dir/"gc-pgo-opt",
-      cflags_release: (use_flags + ["-w", "-DNDEBUG"]).join(" "),
-      run_tests:      true,
-      exe_ldflags:    (["-flto=thin"] + thinlto_link_flags).join(" ")
+      cflags_release: (gc_use_flags + ["-w", "-DNDEBUG"]).join(" "),
+      run_tests:      true
     )
 
     opt_commands = [
@@ -318,6 +319,15 @@ class AgentCrystal < Formula
            "-flto=thin", "-rdynamic", *thinlto_link_flags,
            *opt_objs, (pgo_dir/"llvm_ext_opt.o").to_s, (pgo_dir/"gc-pgo-opt/lib/libgc.a").to_s,
            *llvm_linkflags, "-o", (buildpath/".build/crystal").to_s
+
+    # llvm-split promotes cross-partition private Crystal string literal globals ('...') to
+    # hidden ELF symbols whose names can contain raw non-UTF-8 bytes (e.g. radix tables in
+    # crystal/big_num/radix.cr). Strip those promoted string-constant labels from .symtab
+    # so the final binary matches single-module builds and stays clean for llvm-objdump.
+    if OS.linux?
+      system llvm.opt_bin/"llvm-objcopy", "--wildcard", "--strip-symbol='*",
+             (buildpath/".build/crystal").to_s
+    end
 
     crystal_install_dir.install ".build/crystal" => "agent-crystal-bin"
     stdlib_install_dir.install "src"
@@ -491,7 +501,7 @@ class AgentCrystal < Formula
     Hardware::CPU.arm? ? ["-mcpu=#{baseline_cpu}"] : ["-march=#{baseline_cpu}"]
   end
 
-  def build_collector_with_llvm(llvm, block_size, prefix, cflags_release:, run_tests: false, exe_ldflags: nil)
+  def build_collector_with_llvm(llvm, block_size, prefix, cflags_release:, run_tests: false)
     tests_flag = run_tests ? "ON" : "OFF"
     resource("bdw-gc").stage do
       gc_args = %W[
@@ -515,7 +525,6 @@ class AgentCrystal < Formula
         gc_args << "-DCMAKE_C_FLAGS=-DHBLKSIZE=#{block_size}"
         gc_args << "-DCMAKE_CXX_FLAGS=-DHBLKSIZE=#{block_size}"
       end
-      gc_args << "-DCMAKE_EXE_LINKER_FLAGS=#{exe_ldflags}" if exe_ldflags
       if OS.mac? && (sdk = MacOS.sdk_path)
         gc_args << "-DCMAKE_FIND_FRAMEWORK=LAST"
         gc_args << "-DCMAKE_OSX_SYSROOT=#{sdk}"
