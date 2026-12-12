@@ -269,7 +269,7 @@ crystal-alpha --version
 
 ## Contributing
 
-Work starts from an issue you claim with `/claim`; every pull request links it and gets a fresh reviewer. The steps are in [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md). Something off? [Open an issue](../../issues/new/choose). Help is in [.github/SUPPORT.md](.github/SUPPORT.md), and security problems go privately to [SECURITY.md](SECURITY.md).
+Discuss your plan on the issue, then link it from your pull request for a fresh review. The steps are in [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md). Something off? [Open an issue](../../issues/new/choose). Help is in [.github/SUPPORT.md](.github/SUPPORT.md), and security problems go privately to [SECURITY.md](SECURITY.md).
 
 ## License
 
@@ -279,6 +279,6 @@ crystal-alpha, which this tap installs, is Apache-2.0 (the formula's `license`).
 
 <p align="center"><sub>Built and maintained by</sub></p>
 <p align="center"><a href="https://agentc.consulting"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AgentC-Consulting/.github/main/brand/wordmark-dark.png">
-  <img src="https://raw.githubusercontent.com/AgentC-Consulting/.github/main/brand/wordmark-light.png" alt="AgentC Consulting" width="220">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wordmark-dark.png">
+  <img src="docs/brand/wordmark-light.png" alt="AgentC Consulting" width="220">
 </picture></a></p>
