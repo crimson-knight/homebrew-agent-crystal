@@ -42,6 +42,8 @@ All three commands use the same compiler backend and standard library.
   <img src="docs/brand/tap-terminal-light.svg" width="100%" alt="A terminal: acrystal --version, agent-crystal --version and crystal-alpha --version each print Crystal 1.22.3 with LLVM 21.1.8 and the default target.">
 </picture>
 
+`crystal-alpha --version` reports the compiler version. `brew list --versions agent-crystal` reports the installed package version, including the incremental release suffix.
+
 ## Checksum-verified installer
 
 ```bash

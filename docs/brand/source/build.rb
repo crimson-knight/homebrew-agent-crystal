@@ -1,6 +1,7 @@
 # Usage: /usr/bin/ruby build.rb <crystal|minecart|tap> <output-dir>
 # Writes hero, badges and social-preview art in light and dark. Classic Ruby (2.6).
 require_relative 'kit'
+Kit.verify_fonts
 
 PROJECTS = {
   'crystal' => {
@@ -166,7 +167,7 @@ def social(name, cfg, p)
           else hero_tap(cfg, p)
           end
   # Re-place the picture's group: it is drawn for x 640..1280, y 0..440; shift to the middle below the title.
-  body += %(<g transform="translate(-320 150)">#{inner}</g>)
+  body += %(<g transform="translate(-320 202)">#{inner}</g>)
   Kit.open(1280, 640, "#{cfg[:wordmark]} social preview", cfg[:alt], '') + body + '</svg>'
 end
 
