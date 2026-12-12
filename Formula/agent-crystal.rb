@@ -39,10 +39,6 @@ class AgentCrystal < Formula
   depends_on "llvm@21"
   depends_on "pkgconf"
 
-  on_linux do
-    depends_on "lld@21" => :build
-  end
-
   PGO_SPLIT_PARTS = 8
   PGO_WORKLOAD_SHA256 = "5bcd9cc0b3bc24fcc435bf829568ffa0a306bfebbb228f91f74232fc8c5d35ba".freeze
 
@@ -150,198 +146,191 @@ class AgentCrystal < Formula
     stage1_crystal.dirname.mkpath
     mv buildpath/".build/crystal", stage1_crystal
 
-    pgo_dir = buildpath/".pgo"
-    profraw_workload = pgo_dir/"profraw-workload"
-    profraw_self = pgo_dir/"profraw-self"
-    lto_cache = pgo_dir/"lto-cache"
-    [pgo_dir, profraw_workload, profraw_self, lto_cache].each(&:mkpath)
-
-    workload_cr = pgo_dir/"workload.cr"
-    write_and_verify_pgo_workload(workload_cr)
-
-    llvm_cc = (llvm.opt_bin/"clang").to_s
-    llvm_cxx = (llvm.opt_bin/"clang++").to_s
-    target_flags = llvm_target_flags
-    sysroot_flags = if OS.mac? && (sdk = MacOS.sdk_path)
-      ["-isysroot", sdk.to_s]
+    if OS.linux?
+      # On Linux, Stage 2 runs a single-module --release self-bootstrap with Stage 1
+      # (crystal-alpha + LLVM 21) against the -O3 compiler bdw-gc and llvm_ext.o, keeping
+      # Beryl's CPUID flag stores provable for check_cpu_floor.rb and CI within budget.
+      (buildpath/".build").mkpath
+      with_env(
+        "CRYSTAL_HAS_WRAPPER"         => "true",
+        "CRYSTAL_CONFIG_BUILD_COMMIT" => build_commit,
+        "CRYSTAL_CONFIG_PATH"         => runtime_config_path,
+        "CRYSTAL_CONFIG_LIBRARY_PATH" => runtime_config_library_path,
+        "CRYSTAL_PATH"                => "lib:src",
+        "CRYSTAL_CACHE_DIR"           => (buildpath/".stage2-cache").to_s,
+      ) do
+        ENV.O3 do
+          system stage1_crystal, "build", "--release", "--single-module",
+                 *compiler_flags,
+                 "-Dstrict_multi_assign", "-Dpreview_overload_order",
+                 "-Dwithout_libxml2", "-Dwithout_openssl", "-Dwithout_zlib",
+                 "--link-flags=-O3",
+                 "-o", (buildpath/".build/crystal").to_s,
+                 "src/compiler/crystal.cr"
+        end
+      end
     else
-      []
-    end
-    llvm_cxxflags = Utils.safe_popen_read(llvm.opt_bin/"llvm-config", "--cxxflags").split
-    shared_mode = Utils.safe_popen_read(llvm.opt_bin/"llvm-config", "--shared-mode").strip
-    link_mode = if shared_mode == "shared"
-      "--link-shared"
-    else
-      "--link-static"
-    end
-    llvm_linkflags = Utils.safe_popen_read(
-      llvm.opt_bin/"llvm-config", "--ldflags", "--libs", "--system-libs", link_mode
-    ).split
-    llvm_linkflags += OS.mac? ? ["-lc++", "-lm"] : ["-lstdc++", "-lm", "-ldl", "-lpthread"]
+      pgo_dir = buildpath/".pgo"
+      profraw_workload = pgo_dir/"profraw-workload"
+      profraw_self = pgo_dir/"profraw-self"
+      lto_cache = pgo_dir/"lto-cache"
+      [pgo_dir, profraw_workload, profraw_self, lto_cache].each(&:mkpath)
 
-    # Emit single-module unoptimized LLVM 21 bitcode via Stage 1 (with DispatchPrune and OwnerShapeSharing).
-    with_env(
-      "CRYSTAL_HAS_WRAPPER"         => "true",
-      "CRYSTAL_CONFIG_BUILD_COMMIT" => build_commit,
-      "CRYSTAL_CONFIG_PATH"         => runtime_config_path,
-      "CRYSTAL_CONFIG_LIBRARY_PATH" => runtime_config_library_path,
-      "CRYSTAL_PATH"                => "lib:src",
-      "CRYSTAL_CACHE_DIR"           => (pgo_dir/"stage2-bc-cache").to_s,
-    ) do
-      system stage1_crystal, "build",
-             "--single-module", "--cross-compile", *compiler_flags,
-             "-Dstrict_multi_assign", "-Dpreview_overload_order",
-             "-Drelease", "-Dwithout_libxml2", "-Dwithout_openssl", "-Dwithout_zlib",
-             "--emit", "llvm-bc",
-             "-o", (pgo_dir/"crystal").to_s,
-             "src/compiler/crystal.cr"
-    end
+      workload_cr = pgo_dir/"workload.cr"
+      write_and_verify_pgo_workload(workload_cr)
 
-    # On macOS, split crystal.bc into 8 modules for parallel PGO + ThinLTO compilation.
-    # On Linux, keep crystal.bc as a single module so Beryl's inline-asm CPUID helper
-    # (ProcessorFeatures::processor_identification) stays intra-module and inlines cleanly
-    # into all cold crypto callers for the x86_64 core2 CPU-floor gate, while still running
-    # ThinLTO across crystal.bc and llvm_ext.cc.
-    ir_parts = if OS.mac?
+      llvm_cc = (llvm.opt_bin/"clang").to_s
+      llvm_cxx = (llvm.opt_bin/"clang++").to_s
+      target_flags = llvm_target_flags
+      sysroot_flags = if (sdk = MacOS.sdk_path)
+        ["-isysroot", sdk.to_s]
+      else
+        []
+      end
+      llvm_cxxflags = Utils.safe_popen_read(llvm.opt_bin/"llvm-config", "--cxxflags").split
+      shared_mode = Utils.safe_popen_read(llvm.opt_bin/"llvm-config", "--shared-mode").strip
+      link_mode = if shared_mode == "shared"
+        "--link-shared"
+      else
+        "--link-static"
+      end
+      llvm_linkflags = Utils.safe_popen_read(
+        llvm.opt_bin/"llvm-config", "--ldflags", "--libs", "--system-libs", link_mode
+      ).split + ["-lc++", "-lm"]
+
+      # Emit single-module unoptimized LLVM 21 bitcode via Stage 1 (with DispatchPrune and OwnerShapeSharing).
+      with_env(
+        "CRYSTAL_HAS_WRAPPER"         => "true",
+        "CRYSTAL_CONFIG_BUILD_COMMIT" => build_commit,
+        "CRYSTAL_CONFIG_PATH"         => runtime_config_path,
+        "CRYSTAL_CONFIG_LIBRARY_PATH" => runtime_config_library_path,
+        "CRYSTAL_PATH"                => "lib:src",
+        "CRYSTAL_CACHE_DIR"           => (pgo_dir/"stage2-bc-cache").to_s,
+      ) do
+        system stage1_crystal, "build",
+               "--single-module", "--cross-compile", *compiler_flags,
+               "-Dstrict_multi_assign", "-Dpreview_overload_order",
+               "-Drelease", "-Dwithout_libxml2", "-Dwithout_openssl", "-Dwithout_zlib",
+               "--emit", "llvm-bc",
+               "-o", (pgo_dir/"crystal").to_s,
+               "src/compiler/crystal.cr"
+      end
+
       system llvm.opt_bin/"llvm-split", "-j", PGO_SPLIT_PARTS.to_s,
              "-o", (pgo_dir/"part").to_s, (pgo_dir/"crystal.bc").to_s
-      Array.new(PGO_SPLIT_PARTS) { |index| (pgo_dir/"part#{index}").to_s }
-    else
-      [(pgo_dir/"crystal.bc").to_s]
-    end
+      ir_parts = Array.new(PGO_SPLIT_PARTS) { |index| (pgo_dir/"part#{index}").to_s }
 
-    # PGO Pass 1: instrument compiler bdw-gc, llvm_ext.cc, and Crystal IR.
-    gen_flags = ["-O3", *target_flags, "-fprofile-generate=#{profraw_workload}"]
-    build_collector_with_llvm(
-      llvm, compiler_gc_heap_block_size, pgo_dir/"gc-pgo-gen",
-      cflags_release: (gen_flags + ["-w", "-DNDEBUG"]).join(" ")
-    )
+      # PGO Pass 1: instrument compiler bdw-gc, llvm_ext.cc, and split Crystal IR.
+      gen_flags = ["-O3", *target_flags, "-fprofile-generate=#{profraw_workload}"]
+      build_collector_with_llvm(
+        llvm, compiler_gc_heap_block_size, pgo_dir/"gc-pgo-gen",
+        cflags_release: (gen_flags + ["-w", "-DNDEBUG"]).join(" ")
+      )
 
-    gen_commands = [
-      [llvm_cxx, "-c", *gen_flags, *sysroot_flags, "-w", *llvm_cxxflags,
-       "-o", (pgo_dir/"llvm_ext_gen.o").to_s, "src/llvm/ext/llvm_ext.cc"],
-    ]
-    ir_parts.each_with_index do |ir_path, index|
-      gen_commands << [llvm_cc, "-c", *gen_flags, *sysroot_flags, "-Wno-override-module",
-                       "-x", "ir", ir_path,
-                       "-o", (pgo_dir/"gen-#{index}.o").to_s]
-    end
-    run_parallel_commands(gen_commands)
+      gen_commands = [
+        [llvm_cxx, "-c", *gen_flags, *sysroot_flags, "-w", *llvm_cxxflags,
+         "-o", (pgo_dir/"llvm_ext_gen.o").to_s, "src/llvm/ext/llvm_ext.cc"],
+      ]
+      ir_parts.each_with_index do |ir_path, index|
+        gen_commands << [llvm_cc, "-c", *gen_flags, *sysroot_flags, "-Wno-override-module",
+                         "-x", "ir", ir_path,
+                         "-o", (pgo_dir/"gen-#{index}.o").to_s]
+      end
+      run_parallel_commands(gen_commands)
 
-    gen_objs = Array.new(ir_parts.length) { |index| (pgo_dir/"gen-#{index}.o").to_s }
-    gen_link_extra = if OS.mac?
-      []
-    else
-      ["-fuse-ld=#{formula_opt_bin("lld@21")}/ld.lld",
-       "-Wl,-rpath,#{llvm.opt_lib}", "-Wl,-rpath,#{HOMEBREW_PREFIX}/lib"]
-    end
-    crystal_gen = pgo_dir/"crystal-gen"
-    system llvm_cc, *gen_flags, *sysroot_flags, "-rdynamic", *gen_link_extra,
-           *gen_objs, (pgo_dir/"llvm_ext_gen.o").to_s, (pgo_dir/"gc-pgo-gen/lib/libgc.a").to_s,
-           *llvm_linkflags, "-o", crystal_gen.to_s
+      gen_objs = Array.new(ir_parts.length) { |index| (pgo_dir/"gen-#{index}.o").to_s }
+      crystal_gen = pgo_dir/"crystal-gen"
+      system llvm_cc, *gen_flags, *sysroot_flags, "-rdynamic",
+             *gen_objs, (pgo_dir/"llvm_ext_gen.o").to_s, (pgo_dir/"gc-pgo-gen/lib/libgc.a").to_s,
+             *llvm_linkflags, "-o", crystal_gen.to_s
 
-    # Balanced 4:1 PGO training: pinned 80-model workload (--release --release-units 8, weight 4) +
-    # compiler Semantic + Codegen pass on src/compiler/crystal.cr (weight 1).
-    train_lib_path = [gc_lib.to_s, ENV["HOMEBREW_LIBRARY_PATHS"]].compact.join(":")
-    train_lib_path = "#{train_lib_path}:#{MacOS.sdk_path}/usr/lib" if OS.mac? && MacOS.sdk_path
-    with_env(
-      "CRYSTAL_PATH"         => "src",
-      "CRYSTAL_LIBRARY_PATH" => train_lib_path,
-      "CRYSTAL_CACHE_DIR"    => (pgo_dir/"train-cache-1").to_s,
-      "LLVM_PROFILE_FILE"    => "#{profraw_workload}/pgo-workload-%p-%m.profraw",
-    ) do
-      system crystal_gen, "build", workload_cr.to_s,
-             "--release", "--release-units", "8", *compiler_flags,
-             "-o", (pgo_dir/"workload-bin").to_s
-      system pgo_dir/"workload-bin"
-    end
+      # Balanced 4:1 PGO training: pinned 80-model workload (--release --release-units 8, weight 4) +
+      # compiler Semantic + Codegen pass on src/compiler/crystal.cr (weight 1).
+      train_lib_path = [gc_lib.to_s, ENV["HOMEBREW_LIBRARY_PATHS"]].compact.join(":")
+      train_lib_path = "#{train_lib_path}:#{MacOS.sdk_path}/usr/lib" if MacOS.sdk_path
+      with_env(
+        "CRYSTAL_PATH"         => "src",
+        "CRYSTAL_LIBRARY_PATH" => train_lib_path,
+        "CRYSTAL_CACHE_DIR"    => (pgo_dir/"train-cache-1").to_s,
+        "LLVM_PROFILE_FILE"    => "#{profraw_workload}/pgo-workload-%p-%m.profraw",
+      ) do
+        system crystal_gen, "build", workload_cr.to_s,
+               "--release", "--release-units", "8", *compiler_flags,
+               "-o", (pgo_dir/"workload-bin").to_s
+        system pgo_dir/"workload-bin"
+      end
 
-    with_env(
-      "CRYSTAL_HAS_WRAPPER" => "true",
-      "CRYSTAL_PATH"        => "lib:src",
-      "CRYSTAL_CACHE_DIR"   => (pgo_dir/"train-cache-2").to_s,
-      "LLVM_PROFILE_FILE"   => "#{profraw_self}/pgo-self-%p-%m.profraw",
-    ) do
-      system crystal_gen, "build", "src/compiler/crystal.cr",
-             "--single-module", "--cross-compile", *compiler_flags,
-             "-Drelease", "-Dstrict_multi_assign", "-Dpreview_overload_order",
-             "-Dwithout_libxml2", "-Dwithout_openssl", "-Dwithout_zlib",
-             "--emit", "llvm-bc", "-o", (pgo_dir/"train-self").to_s
-    end
+      with_env(
+        "CRYSTAL_HAS_WRAPPER" => "true",
+        "CRYSTAL_PATH"        => "lib:src",
+        "CRYSTAL_CACHE_DIR"   => (pgo_dir/"train-cache-2").to_s,
+        "LLVM_PROFILE_FILE"   => "#{profraw_self}/pgo-self-%p-%m.profraw",
+      ) do
+        system crystal_gen, "build", "src/compiler/crystal.cr",
+               "--single-module", "--cross-compile", *compiler_flags,
+               "-Drelease", "-Dstrict_multi_assign", "-Dpreview_overload_order",
+               "-Dwithout_libxml2", "-Dwithout_openssl", "-Dwithout_zlib",
+               "--emit", "llvm-bc", "-o", (pgo_dir/"train-self").to_s
+      end
 
-    workload_profdata = pgo_dir/"workload.profdata"
-    self_profdata = pgo_dir/"self.profdata"
-    merged_profdata = pgo_dir/"crystal.profdata"
-    workload_raw = Dir.glob("#{profraw_workload}/*.profraw")
-    self_raw = Dir.glob("#{profraw_self}/*.profraw")
-    odie "PGO workload training wrote no .profraw files" if workload_raw.empty?
-    odie "PGO self-compile training wrote no .profraw files" if self_raw.empty?
-    system llvm.opt_bin/"llvm-profdata", "merge", "-output=#{workload_profdata}", *workload_raw
-    system llvm.opt_bin/"llvm-profdata", "merge", "-output=#{self_profdata}", *self_raw
-    system llvm.opt_bin/"llvm-profdata", "merge",
-           "-weighted-input=4,#{workload_profdata}",
-           "-weighted-input=1,#{self_profdata}",
-           "-output=#{merged_profdata}"
+      workload_profdata = pgo_dir/"workload.profdata"
+      self_profdata = pgo_dir/"self.profdata"
+      merged_profdata = pgo_dir/"crystal.profdata"
+      workload_raw = Dir.glob("#{profraw_workload}/*.profraw")
+      self_raw = Dir.glob("#{profraw_self}/*.profraw")
+      odie "PGO workload training wrote no .profraw files" if workload_raw.empty?
+      odie "PGO self-compile training wrote no .profraw files" if self_raw.empty?
+      system llvm.opt_bin/"llvm-profdata", "merge", "-output=#{workload_profdata}", *workload_raw
+      system llvm.opt_bin/"llvm-profdata", "merge", "-output=#{self_profdata}", *self_raw
+      system llvm.opt_bin/"llvm-profdata", "merge",
+             "-weighted-input=4,#{workload_profdata}",
+             "-weighted-input=1,#{self_profdata}",
+             "-output=#{merged_profdata}"
 
-    # PGO Pass 2 + ThinLTO: compile compiler bdw-gc with PGO at -O3 (without LTO, which
-    # breaks bdw-gc conservative stack/static-root scanning on macOS arm64), and compile
-    # llvm_ext.cc + all split Crystal IR parts with PGO + ThinLTO.
-    gc_use_flags = [
-      "-O3", *target_flags,
-      "-fprofile-use=#{merged_profdata}",
-      "-Wno-profile-instr-unprofiled", "-Wno-profile-instr-out-of-date"
-    ]
-    use_flags = gc_use_flags + ["-flto=thin"]
-    if OS.linux?
-      # Keep normal -O3 cold inlining on Linux so unprofiled Beryl ProcessorFeatures
-      # CPUID guards still inline into cold crypto callers for the CPU-floor gate.
-      use_flags += ["-mllvm", "-inline-cold-callsite-threshold=275", "-mllvm", "-inlinecold-threshold=275"]
-    end
-    thinlto_link_flags = if OS.mac?
+      # PGO Pass 2 + ThinLTO: compile compiler bdw-gc with PGO at -O3 (without LTO, which
+      # breaks bdw-gc conservative stack/static-root scanning on macOS arm64), and compile
+      # llvm_ext.cc + all split Crystal IR parts with PGO + ThinLTO.
+      gc_use_flags = [
+        "-O3", *target_flags,
+        "-fprofile-use=#{merged_profdata}",
+        "-Wno-profile-instr-unprofiled", "-Wno-profile-instr-out-of-date"
+      ]
+      use_flags = gc_use_flags + ["-flto=thin"]
       # llvm-split promotes private Crystal string-constant globals ('...') to non-global
       # Mach-O symbols whose names can contain raw non-UTF-8 bytes; strip them at link time
       # while keeping all function symbols intact for check_cpu_floor.rb and backtraces.
       strip_list = pgo_dir/"strip-string-symbols.list"
       strip_list.write("_'*\n")
-      [
+      thinlto_link_flags = [
         "-Wl,-lto_library,#{llvm.opt_lib}/libLTO.dylib",
         "-Wl,-cache_path_lto,#{lto_cache}",
         "-Wl,-non_global_symbols_strip_list,#{strip_list}",
         "-Wl,-headerpad_max_install_names",
       ]
-    else
-      [
-        "-fuse-ld=#{formula_opt_bin("lld@21")}/ld.lld",
-        "-Wl,--thinlto-cache-dir=#{lto_cache}",
-        "-Wl,-mllvm,-inline-cold-callsite-threshold=275",
-        "-Wl,-mllvm,-inlinecold-threshold=275",
-        "-Wl,-rpath,#{llvm.opt_lib}",
-        "-Wl,-rpath,#{HOMEBREW_PREFIX}/lib",
+      build_collector_with_llvm(
+        llvm, compiler_gc_heap_block_size, pgo_dir/"gc-pgo-opt",
+        cflags_release: (gc_use_flags + ["-w", "-DNDEBUG"]).join(" "),
+        run_tests:      true
+      )
+
+      opt_commands = [
+        [llvm_cxx, "-c", *use_flags, *sysroot_flags, "-w", *llvm_cxxflags,
+         "-o", (pgo_dir/"llvm_ext_opt.o").to_s, "src/llvm/ext/llvm_ext.cc"],
       ]
-    end
-    build_collector_with_llvm(
-      llvm, compiler_gc_heap_block_size, pgo_dir/"gc-pgo-opt",
-      cflags_release: (gc_use_flags + ["-w", "-DNDEBUG"]).join(" "),
-      run_tests:      true
-    )
+      ir_parts.each_with_index do |ir_path, index|
+        opt_commands << [llvm_cc, "-c", *use_flags, *sysroot_flags, "-Wno-override-module",
+                         "-x", "ir", ir_path,
+                         "-o", (pgo_dir/"opt-#{index}.o").to_s]
+      end
+      run_parallel_commands(opt_commands)
 
-    opt_commands = [
-      [llvm_cxx, "-c", *use_flags, *sysroot_flags, "-w", *llvm_cxxflags,
-       "-o", (pgo_dir/"llvm_ext_opt.o").to_s, "src/llvm/ext/llvm_ext.cc"],
-    ]
-    ir_parts.each_with_index do |ir_path, index|
-      opt_commands << [llvm_cc, "-c", *use_flags, *sysroot_flags, "-Wno-override-module",
-                       "-x", "ir", ir_path,
-                       "-o", (pgo_dir/"opt-#{index}.o").to_s]
+      opt_objs = Array.new(ir_parts.length) { |index| (pgo_dir/"opt-#{index}.o").to_s }
+      (buildpath/".build").mkpath
+      system llvm_cc, "-O3", *target_flags, *sysroot_flags,
+             "-flto=thin", "-rdynamic", *thinlto_link_flags,
+             *opt_objs, (pgo_dir/"llvm_ext_opt.o").to_s, (pgo_dir/"gc-pgo-opt/lib/libgc.a").to_s,
+             *llvm_linkflags, "-o", (buildpath/".build/crystal").to_s
     end
-    run_parallel_commands(opt_commands)
-
-    opt_objs = Array.new(ir_parts.length) { |index| (pgo_dir/"opt-#{index}.o").to_s }
-    (buildpath/".build").mkpath
-    system llvm_cc, "-O3", *target_flags, *sysroot_flags,
-           "-flto=thin", "-rdynamic", *thinlto_link_flags,
-           *opt_objs, (pgo_dir/"llvm_ext_opt.o").to_s, (pgo_dir/"gc-pgo-opt/lib/libgc.a").to_s,
-           *llvm_linkflags, "-o", (buildpath/".build/crystal").to_s
 
     crystal_install_dir.install ".build/crystal" => "agent-crystal-bin"
     stdlib_install_dir.install "src"
