@@ -184,9 +184,13 @@ module PgoWorkload
   macro register_crud_routes(router, *names)
     {% for name, idx in names %}
       {{ router }}.register_route("GET", /\A\/v1\/{{ name.id.downcase }}\/(?<id>\d+)\z/) do |context, params|
-        entity_record = {{ name.id }}.new(params["id"].to_i64, "{{ name.id.downcase }}-#{params["id"]}")
-        context.response.content_type = "application/json"
-        context.response.print(entity_record.to_json)
+        if id = params["id"].to_i64?
+          entity_record = {{ name.id }}.new(id, "{{ name.id.downcase }}-#{params["id"]}")
+          context.response.content_type = "application/json"
+          context.response.print(entity_record.to_json)
+        else
+          context.response.respond_with_status(HTTP::Status::BAD_REQUEST)
+        end
       end
       {{ router }}.register_route("POST", /\A\/v1\/{{ name.id.downcase }}\/(?<slug>[a-z0-9-]+)\z/) do |context, params|
         entity_record = {{ name.id }}.new({{ idx + 100_i64 }}, params["slug"])

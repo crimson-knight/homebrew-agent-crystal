@@ -40,7 +40,7 @@ class AgentCrystal < Formula
   depends_on "pkgconf"
 
   PGO_SPLIT_PARTS = 8
-  PGO_WORKLOAD_SHA256 = "58f9850c09cedc6a1fd813867dd522d696d0feeede7fe85e73b2e1aa9945517f".freeze
+  PGO_WORKLOAD_SHA256 = "0c71ea5f83fb2cd0ab4fe9408bef12211c2a8290e065e64806351ad9659fb743".freeze
 
   resource "boot" do
     boot_version = Version.new("1.20.0-1")
@@ -779,9 +779,13 @@ class AgentCrystal < Formula
         macro register_crud_routes(router, *names)
           {% for name, idx in names %}
             {{ router }}.register_route("GET", /\A\/v1\/{{ name.id.downcase }}\/(?<id>\d+)\z/) do |context, params|
-              entity_record = {{ name.id }}.new(params["id"].to_i64, "{{ name.id.downcase }}-#{params["id"]}")
-              context.response.content_type = "application/json"
-              context.response.print(entity_record.to_json)
+              if id = params["id"].to_i64?
+                entity_record = {{ name.id }}.new(id, "{{ name.id.downcase }}-#{params["id"]}")
+                context.response.content_type = "application/json"
+                context.response.print(entity_record.to_json)
+              else
+                context.response.respond_with_status(HTTP::Status::BAD_REQUEST)
+              end
             end
             {{ router }}.register_route("POST", /\A\/v1\/{{ name.id.downcase }}\/(?<slug>[a-z0-9-]+)\z/) do |context, params|
               entity_record = {{ name.id }}.new({{ idx + 100_i64 }}, params["slug"])
