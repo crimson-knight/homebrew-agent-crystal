@@ -145,7 +145,7 @@ module PgoWorkload
 
     @routes = [] of Tuple(String, Regex, Handler)
 
-    def add(method : String, pattern : Regex, &block : HTTP::Server::Context, Hash(String, String) -> Nil)
+    def add(method : String, pattern : Regex, &block : HTTP::Server::Context, Hash(String, String) -> Nil) : Nil
       @routes << {method, pattern, block}
     end
 
@@ -185,19 +185,19 @@ module PgoWorkload
   def self.run_pipeline(seed : Int64) : String
     entities = [] of Entity
     {% for name, idx in [
-      Account, Activity, Address, AlertRule, Announcement, ApiKey, Application,
-      Article, Attachment, AuditEntry, Badge, BillingCycle, Bookmark, Campaign,
-      Category, ChannelItem, Comment, Contact, Coupon, Customer, Dashboard,
-      Deployment, Device, Document, DomainRecord, DraftItem, Endpoint, EventLog,
-      ExportJob, FeatureFlag, Feedback, Folder, GroupItem, ImportJob, Incident,
-      Integration, Invitation, Invoice, JobRun, LabelItem, LicenseKey, MediaAsset,
-      Membership, Message, MetricPoint, Milestone, Notification, Order,
-      Organization, Payment, Permission, PlanTier, Policy, Product, Profile,
-      Project, Quota, ReleaseNote, Report, Review, RoleBinding, Schedule,
-      SearchIndex, SecretRef, SessionToken, Setting, Shipment, Snippet,
-      Subscription, TagItem, TaskItem, Team, TemplateItem, Ticket, TokenGrant,
-      Topic, UsageRecord, UserRecord, Variant, Webhook
-    ] %}
+                          Account, Activity, Address, AlertRule, Announcement, ApiKey, Application,
+                          Article, Attachment, AuditEntry, Badge, BillingCycle, Bookmark, Campaign,
+                          Category, ChannelItem, Comment, Contact, Coupon, Customer, Dashboard,
+                          Deployment, Device, Document, DomainRecord, DraftItem, Endpoint, EventLog,
+                          ExportJob, FeatureFlag, Feedback, Folder, GroupItem, ImportJob, Incident,
+                          Integration, Invitation, Invoice, JobRun, LabelItem, LicenseKey, MediaAsset,
+                          Membership, Message, MetricPoint, Milestone, Notification, Order,
+                          Organization, Payment, Permission, PlanTier, Policy, Product, Profile,
+                          Project, Quota, ReleaseNote, Report, Review, RoleBinding, Schedule,
+                          SearchIndex, SecretRef, SessionToken, Setting, Shipment, Snippet,
+                          Subscription, TagItem, TaskItem, Team, TemplateItem, Ticket, TokenGrant,
+                          Topic, UsageRecord, UserRecord, Variant, Webhook,
+                        ] %}
       entities << {{name.id}}.new(seed + {{idx + 1}}, "{{name.id.downcase}}-#{seed}")
     {% end %}
 

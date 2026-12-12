@@ -40,7 +40,7 @@ class AgentCrystal < Formula
   depends_on "pkgconf"
 
   PGO_SPLIT_PARTS = 8
-  PGO_WORKLOAD_SHA256 = "5bcd9cc0b3bc24fcc435bf829568ffa0a306bfebbb228f91f74232fc8c5d35ba".freeze
+  PGO_WORKLOAD_SHA256 = "f1ceba0d491cbfe76294710e61a09018e165430630a96f828233e596b10996bc".freeze
 
   resource "boot" do
     boot_version = Version.new("1.20.0-1")
@@ -96,7 +96,7 @@ class AgentCrystal < Formula
     # Build bdw-gc with Homebrew's `bdw-gc` formula options as static libraries, and
     # run the collector's own tests against each block size: libexec/gc keeps the
     # baseline collector optimization so user executables stay byte-identical, while
-    # the compiler's own collector is compiled at -O3 (and then PGO + ThinLTO).
+    # the compiler's own collector is compiled at -O3 (and with PGO on macOS, without ThinLTO).
     build_collector(gc_heap_block_size, libexec/"gc")
     ENV.O3 do
       build_collector(compiler_gc_heap_block_size, buildpath/"gc-compiler")
@@ -540,7 +540,7 @@ class AgentCrystal < Formula
           system "ctest", "--test-dir", "build",
                  "--parallel", ENV.make_jobs.to_s,
                  "--output-on-failure",
-                 "--repeat", "until-pass:3"
+                 "--no-tests=error"
         end
         system "cmake", "--install", "build"
       end
@@ -724,7 +724,7 @@ class AgentCrystal < Formula
 
           @routes = [] of Tuple(String, Regex, Handler)
 
-          def add(method : String, pattern : Regex, &block : HTTP::Server::Context, Hash(String, String) -> Nil)
+          def add(method : String, pattern : Regex, &block : HTTP::Server::Context, Hash(String, String) -> Nil) : Nil
             @routes << {method, pattern, block}
           end
 
@@ -764,19 +764,19 @@ class AgentCrystal < Formula
         def self.run_pipeline(seed : Int64) : String
           entities = [] of Entity
           {% for name, idx in [
-            Account, Activity, Address, AlertRule, Announcement, ApiKey, Application,
-            Article, Attachment, AuditEntry, Badge, BillingCycle, Bookmark, Campaign,
-            Category, ChannelItem, Comment, Contact, Coupon, Customer, Dashboard,
-            Deployment, Device, Document, DomainRecord, DraftItem, Endpoint, EventLog,
-            ExportJob, FeatureFlag, Feedback, Folder, GroupItem, ImportJob, Incident,
-            Integration, Invitation, Invoice, JobRun, LabelItem, LicenseKey, MediaAsset,
-            Membership, Message, MetricPoint, Milestone, Notification, Order,
-            Organization, Payment, Permission, PlanTier, Policy, Product, Profile,
-            Project, Quota, ReleaseNote, Report, Review, RoleBinding, Schedule,
-            SearchIndex, SecretRef, SessionToken, Setting, Shipment, Snippet,
-            Subscription, TagItem, TaskItem, Team, TemplateItem, Ticket, TokenGrant,
-            Topic, UsageRecord, UserRecord, Variant, Webhook
-          ] %}
+                                Account, Activity, Address, AlertRule, Announcement, ApiKey, Application,
+                                Article, Attachment, AuditEntry, Badge, BillingCycle, Bookmark, Campaign,
+                                Category, ChannelItem, Comment, Contact, Coupon, Customer, Dashboard,
+                                Deployment, Device, Document, DomainRecord, DraftItem, Endpoint, EventLog,
+                                ExportJob, FeatureFlag, Feedback, Folder, GroupItem, ImportJob, Incident,
+                                Integration, Invitation, Invoice, JobRun, LabelItem, LicenseKey, MediaAsset,
+                                Membership, Message, MetricPoint, Milestone, Notification, Order,
+                                Organization, Payment, Permission, PlanTier, Policy, Product, Profile,
+                                Project, Quota, ReleaseNote, Report, Review, RoleBinding, Schedule,
+                                SearchIndex, SecretRef, SessionToken, Setting, Shipment, Snippet,
+                                Subscription, TagItem, TaskItem, Team, TemplateItem, Ticket, TokenGrant,
+                                Topic, UsageRecord, UserRecord, Variant, Webhook,
+                              ] %}
             entities << {{name.id}}.new(seed + {{idx + 1}}, "{{name.id.downcase}}-#{seed}")
           {% end %}
 
