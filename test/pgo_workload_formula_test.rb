@@ -11,6 +11,45 @@ class PgoWorkloadFormulaTest < Minitest::Test
   WORKLOAD_PATH = ROOT / "pgo/workload.cr"
   WORKLOAD_SHA_PATH = ROOT / "pgo/workload.cr.sha256"
 
+  def test_formula_rejects_empty_and_failed_llvm_queries_before_using_flags
+    method_source = FORMULA_PATH.read.match(/^  def read_llvm_config\(.*?\n.*?^  end\n/m)[0]
+    host = Class.new do
+      def odie(message)
+        raise ArgumentError, message
+      end
+      class_eval(method_source)
+    end
+    commands = Module.new do
+      def self.safe_popen_read(path, args:, err:)
+        output = IO.popen([path.to_s, *args], err: err, &:read)
+        raise "#{path} #{args.join(' ')} failed: #{output}" unless $?.success?
+        output
+      end
+    end
+    host.const_set(:Utils, commands)
+    formula = host.new
+    Dir.mktmpdir do |dir|
+      executable = Pathname.new(dir) / "llvm-config"
+      executable.write(<<~'SH')
+        #!/bin/sh
+        case "$1" in
+          --cxxflags) printf '%s\n' -I/include -DTEST ;;
+          --shared-mode) printf ' \t\n' ;;
+          --targets-built) exit 0 ;;
+          --ldflags) echo "partial"; exit 23 ;;
+        esac
+      SH
+      executable.chmod(0o755)
+      assert_equal "-I/include\n-DTEST", formula.read_llvm_config(executable, "--cxxflags")
+      %w[--shared-mode --targets-built].each do |query|
+        error = assert_raises(ArgumentError) { formula.read_llvm_config(executable, query) }
+        assert_includes error.message, "llvm-config #{query} returned empty stdout"
+      end
+      error = assert_raises(RuntimeError) { formula.read_llvm_config(executable, "--ldflags", "--libs") }
+      assert_includes error.message, "llvm-config --ldflags --libs failed: partial"
+    end
+  end
+
   def test_committed_pgo_workload_matches_its_sha256_file
     expected, filename = WORKLOAD_SHA_PATH.read.strip.split(/\s+/, 2)
     assert_equal "pgo/workload.cr", filename
