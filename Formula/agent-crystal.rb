@@ -40,7 +40,7 @@ class AgentCrystal < Formula
   depends_on "pkgconf"
 
   PGO_SPLIT_PARTS = 8
-  PGO_WORKLOAD_SHA256 = "b27656f405ea88a6ebd0d2224a3543550075c1f9aefb023570041a854e138d39".freeze
+  PGO_WORKLOAD_SHA256 = "7230c41376c5a9be777c7922f2c394ccdd01eef96c85432fb54b3353edce4ff7".freeze
 
   resource "boot" do
     boot_version = Version.new("1.20.0-1")
@@ -653,20 +653,20 @@ class AgentCrystal < Formula
         macro define_models(*names)
           # The last generated ID adds one offset per model. Keep the limit and the
           # factory on the same roster so adding a model updates the bound too.
-          MAX_SEED = Int64::MAX - {{names.size}}
+          MAX_SEED = Int64::MAX - {{ names.size }}
 
           def self.build_entities_from_seed(seed : Int64) : Array(Entity)
             raise ArgumentError.new("Seed exceeds #{MAX_SEED}") if seed > MAX_SEED
 
             list_of_entities = [] of Entity
             {% for name, idx in names %}
-              list_of_entities << {{name.id}}.new(seed + {{idx + 1}}, "{{name.id.downcase}}-#{seed}")
+              list_of_entities << {{ name.id }}.new(seed + {{ idx + 1 }}, "{{ name.id.downcase }}-#{seed}")
             {% end %}
             list_of_entities
           end
 
           {% for name, idx in names %}
-            class {{name.id}} < Entity
+            class {{ name.id }} < Entity
               include JSON::Serializable
               include YAML::Serializable
 
@@ -676,9 +676,9 @@ class AgentCrystal < Formula
               property role : Role = Role::Viewer
               property list_of_tags : Array(String) = [] of String
               property collection_of_metadata : Hash(String, String) = {} of String => String
-              property created_at : Timestamp = Timestamp.new({{idx + 1_i64}})
-              property weight : Float64 = {{idx + 1}}.5
-              property score : Int32 = {{idx * 7}}
+              property created_at : Timestamp = Timestamp.new({{ idx + 1_i64 }})
+              property weight : Float64 = {{ idx + 1 }}.5
+              property score : Int32 = {{ idx * 7 }}
 
               def initialize(@id : Int64, @title : String)
               end
@@ -688,11 +688,11 @@ class AgentCrystal < Formula
               end
 
               def summary : String
-                "{{name.id}}(#{@id}:#{@title}:#{@status}:#{@role}:#{@score})"
+                "{{ name.id }}(#{@id}:#{@title}:#{@status}:#{@role}:#{@score})"
               end
 
               def to_row : Array(String)
-                ["{{name.id}}", @id.to_s, @title, @status.to_s, @list_of_tags.join("|")]
+                ["{{ name.id }}", @id.to_s, @title, @status.to_s, @list_of_tags.join("|")]
               end
 
               def fingerprint : String
@@ -700,7 +700,7 @@ class AgentCrystal < Formula
               end
 
               def format_detail(prefix : String) : String
-                "#{prefix}/{{name.id}}/#{@id}/#{HTML.escape(@title)}/#{@collection_of_metadata.size}"
+                "#{prefix}/{{ name.id }}/#{@id}/#{HTML.escape(@title)}/#{@collection_of_metadata.size}"
               end
             end
           {% end %}
@@ -778,13 +778,13 @@ class AgentCrystal < Formula
 
         macro register_crud_routes(router, *names)
           {% for name, idx in names %}
-            {{router}}.register_route("GET", /\A\/v1\/{{name.id.downcase}}\/(?<id>\d+)\z/) do |context, params|
-              entity_record = {{name.id}}.new(params["id"].to_i64, "{{name.id.downcase}}-#{params["id"]}")
+            {{ router }}.register_route("GET", /\A\/v1\/{{ name.id.downcase }}\/(?<id>\d+)\z/) do |context, params|
+              entity_record = {{ name.id }}.new(params["id"].to_i64, "{{ name.id.downcase }}-#{params["id"]}")
               context.response.content_type = "application/json"
               context.response.print(entity_record.to_json)
             end
-            {{router}}.register_route("POST", /\A\/v1\/{{name.id.downcase}}\/(?<slug>[a-z0-9-]+)\z/) do |context, params|
-              entity_record = {{name.id}}.new({{idx + 100_i64}}, params["slug"])
+            {{ router }}.register_route("POST", /\A\/v1\/{{ name.id.downcase }}\/(?<slug>[a-z0-9-]+)\z/) do |context, params|
+              entity_record = {{ name.id }}.new({{ idx + 100_i64 }}, params["slug"])
               context.response.content_type = "application/x-yaml"
               context.response.print(entity_record.to_yaml)
             end
