@@ -196,6 +196,17 @@ module PgoWorkload
     {% end %}
   end
 
+  private def self.spawn_training_worker(job : String, results : Channel(String | Exception), &compute : -> String) : Nil
+    spawn(name: job) do
+      outcome = begin
+        compute.call
+      rescue error : Exception
+        error
+      end
+      results.send(outcome)
+    end
+  end
+
   def self.run_pipeline(seed : Int64) : String
     list_of_entities = build_entities_from_seed(seed)
 
@@ -239,18 +250,19 @@ module PgoWorkload
       Subscription, TaskItem, Team, Ticket, UserRecord, Webhook
     )
 
-    channel = Channel(String).new(4)
-    spawn do
-      channel.send(Digest::SHA256.hexdigest(csv_text))
+    # Each worker can finish even if its peer failed and the caller already raised.
+    results = Channel(String | Exception).new(2)
+    spawn_training_worker("Hash training CSV", results) { Digest::SHA256.hexdigest(csv_text) }
+    spawn_training_worker("Encode training URI", results) { Base64.strict_encode(uri.to_s) }
+    list_of_parts = Array(String).new(2) do
+      result = results.receive
+      raise result if result.is_a?(Exception)
+      result
     end
-    spawn do
-      channel.send(Base64.strict_encode(uri.to_s))
-    end
-
-    parts = [channel.receive, channel.receive].sort!
+    list_of_parts.sort!
     token = UUID.random.to_s
     digests = list_of_entities.map(&.fingerprint).first(4).join(",")
-    "#{parts.join(":")}:#{big_value}:#{big_dec}:#{account_repo.count}:#{order_repo.count}:#{product_repo.count}:#{invoice_repo.count}:#{ticket_repo.count}:#{tls_context.class}:#{token.size}:#{digests.size}"
+    "#{list_of_parts.join(":")}:#{big_value}:#{big_dec}:#{account_repo.count}:#{order_repo.count}:#{product_repo.count}:#{invoice_repo.count}:#{ticket_repo.count}:#{tls_context.class}:#{token.size}:#{digests.size}"
   end
 end
 
