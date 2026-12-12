@@ -43,7 +43,7 @@ body:
       description: Checks a contributor can run, one per line. Each is a spec name or a command, with its expected result.
       placeholder: |
         - [ ] `brew test crimson-knight/agent-crystal/agent-crystal` passes.
-        - [ ] `crystal-alpha --version` prints the formula version.
+        - [ ] `brew list --versions agent-crystal` shows the installed formula version.
     validations:
       required: true
   - type: textarea
