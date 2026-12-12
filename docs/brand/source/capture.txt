@@ -1,0 +1,15 @@
+$ acrystal --version
+Crystal 1.22.3 (2026-11-13)
+
+LLVM: 21.1.8
+Default target: aarch64-apple-macosx26.5
+$ agent-crystal --version
+Crystal 1.22.3 (2026-11-13)
+
+LLVM: 21.1.8
+Default target: aarch64-apple-macosx26.5
+$ crystal-alpha --version
+Crystal 1.22.3 (2026-11-13)
+
+LLVM: 21.1.8
+Default target: aarch64-apple-macosx26.5
