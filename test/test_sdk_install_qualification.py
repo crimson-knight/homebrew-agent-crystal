@@ -81,6 +81,16 @@ class SourceArchiveTest(unittest.TestCase):
                     SDK.extract_sdk(archive, root / "output", lock)
             self.assertFalse((root.parent / "escape").exists())
 
+    def test_archive_size_must_match_exactly(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            archive, lock = self.make_archive(root)
+            SDK.extract_sdk(archive, root / "exact", lock)
+            for step in (-1, 1):
+                changed = dict(lock, archive_bytes=lock["archive_bytes"] + step)
+                with self.subTest(step=step), self.assertRaisesRegex(SDK.QualificationError, "^SDK archive size mismatch$"):
+                    SDK.extract_sdk(archive, root / ("output%d" % step), changed)
+
 
 class StandardLibraryTest(unittest.TestCase):
     def test_internal_alias_damage_is_detected_separately_from_file_digest(self):
@@ -101,6 +111,18 @@ class StandardLibraryTest(unittest.TestCase):
             self.assertEqual(original["sha256"], damaged["sha256"])
             with self.assertRaises(SDK.QualificationError):
                 SDK.verify_stdlib(damaged, expected)
+
+    def test_file_count_must_match_exactly(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            (root / "first.cr").write_text("first\n")
+            (root / "second.cr").write_text("second\n")
+            identity = SDK.tree_identity(root)
+            expected = {"stdlib_sha256": identity["sha256"], "stdlib_file_count": 2, "stdlib_directory_aliases": {}}
+            SDK.verify_stdlib(identity, expected)
+            for count in (1, 3):
+                with self.subTest(count=count), self.assertRaisesRegex(SDK.QualificationError, "^Installed standard-library file count differs$"):
+                    SDK.verify_stdlib(identity, dict(expected, stdlib_file_count=count))
 
     def test_external_alias_requires_review(self):
         with tempfile.TemporaryDirectory() as temporary:
