@@ -157,6 +157,78 @@ class BottlesWorkflowTest < Minitest::Test
     assert_equal [1, success, "CPU failed"], verify_bottle("cpu")
   end
 
+  def test_publication_creates_at_dispatch_sha_and_preserves_reviewed_assets
+    step = JOBS.fetch("publish").fetch("steps").find { |item| item["name"] == "Publish the release assets" }
+    fixture = <<~'SH'
+      gh() {
+        test "$1" = release || return 10
+        action=$2
+        tag=$3
+        shift 3
+        test "$tag" = agent-crystal-1.2.3 || return 11
+        echo "$action" >> actions
+        case "$action" in
+          view)
+            test -f notes || return 1
+            cat notes ;;
+          create)
+            test ! -f notes || return 2
+            cp "$1" published/
+            shift
+            while [ "$#" -gt 0 ]; do
+              case "$1" in
+                --target) echo "$2" > target ;;
+                --notes-file) cp "$2" notes ;;
+              esac
+              shift 2
+            done ;;
+          upload)
+            dest="published/${1##*/}"
+            if [ -f "$dest" ] && [[ " $* " != *" --clobber "* ]]; then
+              echo "Asset already exists" >&2
+              return 17
+            fi
+            cp "$1" "$dest" ;;
+          edit)
+            test "$3" = --notes-file || return 3
+            cp "$4" notes ;;
+          *) return 4 ;;
+        esac
+      }
+    SH
+    sha = "e" * 40
+    env = {"GITHUB_SHA" => sha, "GITHUB_REPOSITORY" => "owner/tap"}
+    publish = lambda do
+      _out, err, status = Open3.capture3(env, "bash", "-eo", "pipefail", "-c", fixture + step.fetch("run"), chdir: @dir)
+      [status.exitstatus, err.chomp]
+    end
+    Dir.chdir(@dir) do
+      FileUtils.mkdir_p(["bottles/upload", "published"])
+      File.write("bottles/release_tag.txt", "agent-crystal-1.2.3")
+      File.write("bottles/release_notes.md", "Original")
+      File.write("bottles/upload/first", "original bytes")
+      assert_equal [0, ""], publish.call
+      assert_equal sha, File.read("target").chomp
+      assert_equal "original bytes", File.read("published/first")
+      assert_equal "Original", File.read("notes")
+
+      File.rename("bottles/upload/first", "bottles/upload/revision")
+      File.write("bottles/upload/revision", "revision bytes")
+      File.write("bottles/release_notes.md", "Revision")
+      assert_equal [0, ""], publish.call
+      assert_equal "Original\nRevision", File.read("notes")
+      assert_equal "original bytes", File.read("published/first")
+      assert_equal "revision bytes", File.read("published/revision")
+
+      File.write("bottles/upload/revision", "replacement")
+      File.write("bottles/release_notes.md", "Conflicting revision")
+      assert_equal [17, "Asset already exists"], publish.call
+      assert_equal "revision bytes", File.read("published/revision")
+      assert_equal "Original\nRevision", File.read("notes")
+      assert_equal %w[view create view upload view edit view upload], File.read("actions").split
+    end
+  end
+
   def git(*args)
     output, status = Open3.capture2e("git", *args, chdir: @dir)
     assert status.success?, output
