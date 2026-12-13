@@ -81,6 +81,30 @@ class SourceArchiveTest(unittest.TestCase):
                     SDK.extract_sdk(archive, root / "output", lock)
             self.assertFalse((root.parent / "escape").exists())
 
+    def test_member_size_digest_and_blob_must_match_exactly(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            archive, lock = self.make_archive(root)
+            SDK.extract_sdk(archive, root / "accepted", lock)
+            row = lock["files"][0]
+            cases = [("bytes", row["bytes"] - 1, "^SDK source size mismatch$"),
+                     ("bytes", row["bytes"] + 1, "^SDK source size mismatch$"),
+                     ("sha256", row["sha256"][:-1] + ("0" if row["sha256"][-1] != "0" else "1"), "^SDK source SHA-256 mismatch$"),
+                     ("git_blob", row["git_blob"][:-1] + ("0" if row["git_blob"][-1] != "0" else "1"), "^SDK source Git object mismatch$")]
+            for index, (key, value, message) in enumerate(cases):
+                changed = copy.deepcopy(lock)
+                changed["files"][0][key] = value
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(SDK.QualificationError, message):
+                    SDK.extract_sdk(archive, root / ("output%d" % index), changed)
+
+    def test_sdk_commit_must_match_the_archive_prefix(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            archive, lock = self.make_archive(root)
+            changed = dict(lock, commit="a" * 39 + "b")
+            with self.assertRaisesRegex(SDK.QualificationError, "^SDK archive prefix mismatch$"):
+                SDK.extract_sdk(archive, root / "output", changed)
+
     def test_archive_digest_must_match_exactly(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = pathlib.Path(temporary)
@@ -187,6 +211,20 @@ class FormulaReceiptTest(unittest.TestCase):
             with self.subTest(changed=changed), self.assertRaises(SDK.QualificationError):
                 SDK.verify_formula_receipt(changed, expected)
 
+
+    def test_source_and_installed_versions_must_match_exactly(self):
+        expected = {"source_version": "1.22.3-incremental-11", "formula_revision": 0,
+                    "installed_package_version": "1.22.3-incremental-11", "source_archive_sha256": "a" * 64}
+        def receipt(source, installed):
+            return [{"versions": {"stable": source}, "revision": 0,
+                     "urls": {"stable": {"checksum": "a" * 64}},
+                     "installed": [{"version": installed, "poured_from_bottle": False}]}]
+        SDK.verify_formula_receipt(receipt("1.22.3-incremental-11", "1.22.3-incremental-11"), expected)
+        for other in ("1.22.3-incremental-10", "1.22.3-incremental-12"):
+            with self.subTest(source=other), self.assertRaisesRegex(SDK.QualificationError, "^Alpha formula source version differs$"):
+                SDK.verify_formula_receipt(receipt(other, "1.22.3-incremental-11"), expected)
+            with self.subTest(installed=other), self.assertRaisesRegex(SDK.QualificationError, "^Exact pinned Alpha package installation is required$"):
+                SDK.verify_formula_receipt(receipt("1.22.3-incremental-11", other), expected)
 
     def test_source_checksum_must_match_exactly(self):
         expected = {"source_version": "1.22.3-incremental-11", "formula_revision": 0,
