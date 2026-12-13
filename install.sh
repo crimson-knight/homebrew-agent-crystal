@@ -96,8 +96,17 @@ qualified_formula() {
 # with three nonempty parts. Anything else is refused before Homebrew is
 # installed or run. A local checkout is registered as AGENT_CRYSTAL_TAP, so its
 # formula must come from that tap; another tap's formula would bypass it.
+# Homebrew 7.0.20's grammar: a tap component is [\w.-]+ and a formula name is
+# [\w+\-.@]+ (tap_constants.rb, package_constants.rb). Letters are spelled out
+# so the match is the same in every locale.
+readonly NAME_LETTERS="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+readonly TAP_COMPONENT_PATTERN="[${NAME_LETTERS}.-]+"
+readonly FORMULA_NAME_PATTERN="[${NAME_LETTERS}+.@-]+"
+
 validate_formula() {
-  if [[ ! "${AGENT_CRYSTAL_FORMULA}" =~ ^[^/]+$ && ! "${AGENT_CRYSTAL_FORMULA}" =~ ^[^/]+/[^/]+/[^/]+$ ]]; then
+  local bare_pattern="^${FORMULA_NAME_PATTERN}$"
+  local qualified_pattern="^${TAP_COMPONENT_PATTERN}/${TAP_COMPONENT_PATTERN}/${FORMULA_NAME_PATTERN}$"
+  if [[ ! "${AGENT_CRYSTAL_FORMULA}" =~ ${bare_pattern} && ! "${AGENT_CRYSTAL_FORMULA}" =~ ${qualified_pattern} ]]; then
     die "AGENT_CRYSTAL_FORMULA ${AGENT_CRYSTAL_FORMULA} must be a formula name or user/repository/formula"
   fi
   [[ -z "${AGENT_CRYSTAL_FORMULA_PATH}" ]] && return 0
