@@ -85,17 +85,21 @@ ensure_brew_shellenv() {
 # trusted, so the installer trusts exactly this formula, by its full name,
 # before installing it.
 qualified_formula() {
-  if [[ "${AGENT_CRYSTAL_FORMULA}" == */*/* ]]; then
+  if [[ "${AGENT_CRYSTAL_FORMULA}" == */* ]]; then
     printf '%s\n' "${AGENT_CRYSTAL_FORMULA}"
   else
     printf '%s/%s\n' "${AGENT_CRYSTAL_TAP}" "${AGENT_CRYSTAL_FORMULA}"
   fi
 }
 
-# A local checkout is registered as AGENT_CRYSTAL_TAP, so the formula must come
-# from that tap; another tap's formula would bypass the checkout. Checked before
-# Homebrew is installed or run.
-validate_local_formula() {
+# Homebrew names a formula either by its bare name or as user/repository/formula
+# with three nonempty parts. Anything else is refused before Homebrew is
+# installed or run. A local checkout is registered as AGENT_CRYSTAL_TAP, so its
+# formula must come from that tap; another tap's formula would bypass it.
+validate_formula() {
+  if [[ ! "${AGENT_CRYSTAL_FORMULA}" =~ ^[^/]+$ && ! "${AGENT_CRYSTAL_FORMULA}" =~ ^[^/]+/[^/]+/[^/]+$ ]]; then
+    die "AGENT_CRYSTAL_FORMULA ${AGENT_CRYSTAL_FORMULA} must be a formula name or user/repository/formula"
+  fi
   [[ -z "${AGENT_CRYSTAL_FORMULA_PATH}" ]] && return 0
   local formula
   formula="$(qualified_formula)"
@@ -145,7 +149,7 @@ verify_install() {
 }
 
 main() {
-  validate_local_formula
+  validate_formula
   ensure_homebrew
   ensure_brew_shellenv
   install_formula

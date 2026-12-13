@@ -333,6 +333,21 @@ FIXTURE
         require_condition(events.any? { |row| row["command"] == "brew" && row["arguments"] == ["trust", "--formula", QUALIFIED_FORMULA] }, "Local trust must name the qualified formula")
         require_condition(events.none? { |row| row["command"] == "brew" && row["arguments"].first == "install" }, "Failed local trust must stop before formula install")
       end
+      outcomes << run_case(temporary, "formula_empty_component_refusal", installer, formula: "fixture/alpha/") do |result, events, _details, _tap|
+        require_condition(result[:exit_status] != 0 && result[:stderr].include?("error: AGENT_CRYSTAL_FORMULA fixture/alpha/ must be a formula name or user/repository/formula"),
+                          "A malformed formula name must be refused with its exact message")
+        require_condition(events.none? { |row| row["command"] == "brew" }, "A malformed formula name must be refused before every Homebrew command")
+      end
+      outcomes << run_case(temporary, "formula_missing_component_refusal", installer, formula: "fixture/alpha") do |result, events, _details, _tap|
+        require_condition(result[:exit_status] != 0 && result[:stderr].include?("error: AGENT_CRYSTAL_FORMULA fixture/alpha must be a formula name or user/repository/formula"),
+                          "A malformed formula name must be refused with its exact message")
+        require_condition(events.none? { |row| row["command"] == "brew" }, "A malformed formula name must be refused before every Homebrew command")
+      end
+      outcomes << run_case(temporary, "formula_extra_component_refusal", installer, formula: "fixture/alpha/fixture-alpha/extra") do |result, events, _details, _tap|
+        require_condition(result[:exit_status] != 0 && result[:stderr].include?("error: AGENT_CRYSTAL_FORMULA fixture/alpha/fixture-alpha/extra must be a formula name or user/repository/formula"),
+                          "A malformed formula name must be refused with its exact message")
+        require_condition(events.none? { |row| row["command"] == "brew" }, "A malformed formula name must be refused before every Homebrew command")
+      end
       outcomes << run_case(temporary, "download_failure_cleanup", installer, missing_brew: true, download_exit: "22") do |result, events, details, _tap|
         require_condition(result[:exit_status] == 22, "Download failure must propagate")
         require_condition(events.none? { |row| row["command"] == "shasum" } && !details[:bootstrap_fixture_executed], "Failed download must stop before checksum/execution")
@@ -357,7 +372,7 @@ FIXTURE
       end
     end
     require_condition(Digest::SHA256.file(path).hexdigest == source_hash, "Original installer source changed during behavioral tests")
-    require_condition(outcomes.length == 17, "Complete installer behavioral roster required")
+    require_condition(outcomes.length == 20, "Complete installer behavioral roster required")
     outcomes.each { |row| row[:passed] = true }
     report = {
       passed: true, scope: "Whole-script private-command behavioral fixtures; official Homebrew bootstrap execution and public/clean-device installation remain separate gates",
