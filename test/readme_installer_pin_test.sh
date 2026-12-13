@@ -81,6 +81,24 @@ readme_with duplicate_run_line "${run_line}" "${run_line}
 ${run_line}"
 check duplicate_run_line "${root}/install.sh" 1 "error: the installer block must run the downloaded installer exactly once as: ${run_line}"
 
+ruby -e '
+  text = File.read(ARGV[0])
+  run_line = ARGV[1]
+  head, tail = text.split("## Checksum-verified installer\n", 2)
+  tail = tail.sub(run_line + "\n", "")
+  tail = tail.insert(tail.index("printf "), run_line + "\n")
+  abort "run line was not moved" unless tail.index(run_line) < tail.index("shasum -a 256 --check")
+  File.write(ARGV[2], head + "## Checksum-verified installer\n" + tail)
+' "${root}/README.md" "${run_line}" "${work}/run_before_check.md"
+check run_before_check "${root}/install.sh" 1 "error: the installer block runs the installer before its SHA-256 check passes"
+
+ruby -e '
+  text = File.read(ARGV[0])
+  head, tail = text.split("## Checksum-verified installer\n", 2)
+  File.write(ARGV[1], head + "## Checksum-verified installer\n" + tail.sub("```bash\n", "```sh\n"))
+' "${root}/README.md" "${work}/no_bash_block.md"
+check no_bash_block "${root}/install.sh" 1 "error: the Checksum-verified installer section has no bash block"
+
 sed 's/^## Checksum-verified installer$/## Installer/' "${root}/README.md" > "${work}/no_section.md"
 check no_section "${root}/install.sh" 1 "error: README has no Checksum-verified installer section"
 
