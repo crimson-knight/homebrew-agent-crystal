@@ -1,5 +1,5 @@
-name: Bug
-description: the Agent Crystal tap does something it should not, or fails to do what its docs say.
+name: Bug report
+description: Report a problem with the Agent Crystal tap or its installer.
 labels: ["kind:bug"]
 body:
   - type: markdown

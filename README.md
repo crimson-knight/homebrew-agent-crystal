@@ -22,12 +22,11 @@
 ## Install
 
 ```bash
-brew tap crimson-knight/agent-crystal
-brew install agent-crystal
+brew install crimson-knight/agent-crystal/agent-crystal
 crystal-alpha --version
 ```
 
-If Homebrew 7 asks you to trust the tap first, run `brew trust --tap crimson-knight/agent-crystal`. The tap installs three command names:
+Using the full formula name tells Homebrew to trust just this formula. It installs three commands:
 
 - `acrystal`
 - `agent-crystal`
