@@ -63,10 +63,10 @@ All three commands use the same compiler backend and standard library.
 set -euo pipefail
 curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
   --connect-timeout 15 --max-time 120 --max-filesize 1048576 \
-  https://raw.githubusercontent.com/crimson-knight/homebrew-agent-crystal/8b6c7312f75804bbfd7049cb75695385ba86644e/install.sh \
+  https://raw.githubusercontent.com/crimson-knight/homebrew-agent-crystal/ef99b13f15ed4a2bfa607f4232fa1f615f4d0d31/install.sh \
   --output install-agent-crystal.sh
 printf '%s  %s\n' \
-  39f289729d68f30d11bf21fce2a338cadbfd0ce276d1a88cdb60316fe2b325ba \
+  e6ee296493b6a12c934bbc219d0aa24343e8a0612caffe5c114a14b941e24977 \
   install-agent-crystal.sh | shasum -a 256 --check
 AGENT_CRYSTAL_FORMULA=crimson-knight/agent-crystal/agent-crystal bash install-agent-crystal.sh
 )
