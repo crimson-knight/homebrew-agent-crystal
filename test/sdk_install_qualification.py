@@ -72,6 +72,14 @@ def verify_stdlib(identity, expected):
     require(identity["directory_aliases"] == expected["stdlib_directory_aliases"], "Installed standard-library directory aliases differ")
 
 
+def verify_checkout_formula(repository, expected):
+    require(formula_sha256(repository / "Formula/agent-crystal.rb") == expected["formula_sha256"], "Alpha formula differs from its accepted source")
+
+
+def verify_installed_formula(prefix, expected):
+    require(formula_sha256(prefix / ".brew/agent-crystal.rb") == expected["formula_sha256"], "Installed formula source differs")
+
+
 def verify_formula_receipt(receipt, expected):
     require(len(receipt) == 1 and receipt[0]["versions"]["stable"] == expected["source_version"], "Alpha formula source version differs")
     require(receipt[0].get("revision") == expected["formula_revision"], "Alpha formula revision differs")
@@ -630,7 +638,7 @@ def qualify(output, lock):
         require(len(manifest_rows) == 1, "SDK source lock requires its unique bundle manifest")
         bundle_manifest_sha256 = manifest_rows[0]["sha256"]
         repository = pathlib.Path(__file__).resolve().parent.parent
-        require(formula_sha256(repository / "Formula/agent-crystal.rb") == lock["alpha"]["formula_sha256"], "Alpha formula differs from its accepted source")
+        verify_checkout_formula(repository, lock["alpha"])
         brew = shutil.which("brew")
         require(brew is not None, "Ordinary Homebrew installation is required")
         prefix_text, _ = runner.run("brew-prefix", [brew, "--prefix", "agent-crystal"], cwd=source, seconds=45)
@@ -640,7 +648,7 @@ def qualify(output, lock):
         receipt_text, _ = runner.run("brew-receipt", [brew, "info", "--json=v2", "agent-crystal"], cwd=source, seconds=45)
         receipt = json.loads(receipt_text)["formulae"]
         verify_formula_receipt(receipt, lock["alpha"])
-        require(formula_sha256(prefix / ".brew/agent-crystal.rb") == lock["alpha"]["formula_sha256"], "Installed formula source differs")
+        verify_installed_formula(prefix, lock["alpha"])
         shutil.copyfile(prefix / ".brew/agent-crystal.rb", output / "INSTALLED_FORMULA.rb")
         shutil.copyfile(prefix / "INSTALL_RECEIPT.json", output / "INSTALL_RECEIPT.json")
         package_inputs = {str(path): sha256(path) for path in (repository / "Formula/agent-crystal.rb", prefix / ".brew/agent-crystal.rb", prefix / "INSTALL_RECEIPT.json", pathlib.Path(__file__), pathlib.Path(__file__).with_name("sdk_source_lock.json"))}

@@ -81,6 +81,49 @@ class SourceArchiveTest(unittest.TestCase):
                     SDK.extract_sdk(archive, root / "output", lock)
             self.assertFalse((root.parent / "escape").exists())
 
+    def test_member_size_digest_and_blob_must_match_exactly(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            archive, lock = self.make_archive(root)
+            SDK.extract_sdk(archive, root / "accepted", lock)
+            row = lock["files"][0]
+            cases = [("bytes", row["bytes"] - 1, "^SDK source size mismatch$"),
+                     ("bytes", row["bytes"] + 1, "^SDK source size mismatch$"),
+                     ("sha256", row["sha256"][:-1] + ("0" if row["sha256"][-1] != "0" else "1"), "^SDK source SHA-256 mismatch$"),
+                     ("git_blob", row["git_blob"][:-1] + ("0" if row["git_blob"][-1] != "0" else "1"), "^SDK source Git object mismatch$")]
+            for index, (key, value, message) in enumerate(cases):
+                changed = copy.deepcopy(lock)
+                changed["files"][0][key] = value
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(SDK.QualificationError, message):
+                    SDK.extract_sdk(archive, root / ("output%d" % index), changed)
+
+    def test_sdk_commit_must_match_the_archive_prefix(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            archive, lock = self.make_archive(root)
+            changed = dict(lock, commit="a" * 39 + "b")
+            with self.assertRaisesRegex(SDK.QualificationError, "^SDK archive prefix mismatch$"):
+                SDK.extract_sdk(archive, root / "output", changed)
+
+    def test_archive_digest_must_match_exactly(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            archive, lock = self.make_archive(root)
+            digest = lock["archive_sha256"]
+            changed = dict(lock, archive_sha256=digest[:-1] + ("0" if digest[-1] != "0" else "1"))
+            with self.assertRaisesRegex(SDK.QualificationError, "^SDK archive SHA-256 mismatch$"):
+                SDK.extract_sdk(archive, root / "output", changed)
+
+    def test_archive_size_must_match_exactly(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            archive, lock = self.make_archive(root)
+            SDK.extract_sdk(archive, root / "exact", lock)
+            for step in (-1, 1):
+                changed = dict(lock, archive_bytes=lock["archive_bytes"] + step)
+                with self.subTest(step=step), self.assertRaisesRegex(SDK.QualificationError, "^SDK archive size mismatch$"):
+                    SDK.extract_sdk(archive, root / ("output%d" % step), changed)
+
 
 class StandardLibraryTest(unittest.TestCase):
     def test_internal_alias_damage_is_detected_separately_from_file_digest(self):
@@ -101,6 +144,29 @@ class StandardLibraryTest(unittest.TestCase):
             self.assertEqual(original["sha256"], damaged["sha256"])
             with self.assertRaises(SDK.QualificationError):
                 SDK.verify_stdlib(damaged, expected)
+
+    def test_stdlib_digest_must_match_exactly(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            (root / "first.cr").write_text("first\n")
+            identity = SDK.tree_identity(root)
+            digest = identity["sha256"]
+            expected = {"stdlib_sha256": digest[:-1] + ("0" if digest[-1] != "0" else "1"), "stdlib_file_count": 1,
+                        "stdlib_directory_aliases": {}}
+            with self.assertRaisesRegex(SDK.QualificationError, "^Installed standard library differs from the pinned Alpha source archive$"):
+                SDK.verify_stdlib(identity, expected)
+
+    def test_file_count_must_match_exactly(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            (root / "first.cr").write_text("first\n")
+            (root / "second.cr").write_text("second\n")
+            identity = SDK.tree_identity(root)
+            expected = {"stdlib_sha256": identity["sha256"], "stdlib_file_count": 2, "stdlib_directory_aliases": {}}
+            SDK.verify_stdlib(identity, expected)
+            for count in (1, 3):
+                with self.subTest(count=count), self.assertRaisesRegex(SDK.QualificationError, "^Installed standard-library file count differs$"):
+                    SDK.verify_stdlib(identity, dict(expected, stdlib_file_count=count))
 
     def test_external_alias_requires_review(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -144,6 +210,82 @@ class FormulaReceiptTest(unittest.TestCase):
         for changed in mutations:
             with self.subTest(changed=changed), self.assertRaises(SDK.QualificationError):
                 SDK.verify_formula_receipt(changed, expected)
+
+
+    def test_source_and_installed_versions_must_match_exactly(self):
+        expected = {"source_version": "1.22.3-incremental-11", "formula_revision": 0,
+                    "installed_package_version": "1.22.3-incremental-11", "source_archive_sha256": "a" * 64}
+        def receipt(source, installed):
+            return [{"versions": {"stable": source}, "revision": 0,
+                     "urls": {"stable": {"checksum": "a" * 64}},
+                     "installed": [{"version": installed, "poured_from_bottle": False}]}]
+        SDK.verify_formula_receipt(receipt("1.22.3-incremental-11", "1.22.3-incremental-11"), expected)
+        for other in ("1.22.3-incremental-10", "1.22.3-incremental-12"):
+            with self.subTest(source=other), self.assertRaisesRegex(SDK.QualificationError, "^Alpha formula source version differs$"):
+                SDK.verify_formula_receipt(receipt(other, "1.22.3-incremental-11"), expected)
+            with self.subTest(installed=other), self.assertRaisesRegex(SDK.QualificationError, "^Exact pinned Alpha package installation is required$"):
+                SDK.verify_formula_receipt(receipt("1.22.3-incremental-11", other), expected)
+
+    def test_source_checksum_must_match_exactly(self):
+        expected = {"source_version": "1.22.3-incremental-11", "formula_revision": 0,
+                    "installed_package_version": "1.22.3-incremental-11", "source_archive_sha256": "a" * 64}
+        receipt = [{"versions": {"stable": expected["source_version"]}, "revision": 0,
+                    "urls": {"stable": {"checksum": "a" * 63 + "b"}},
+                    "installed": [{"version": expected["installed_package_version"], "poured_from_bottle": False}]}]
+        with self.assertRaisesRegex(SDK.QualificationError, "^Alpha formula source checksum differs$"):
+            SDK.verify_formula_receipt(receipt, expected)
+
+    def test_formula_digest_changes_with_one_character_outside_the_bottle_block(self):
+        formula = "class AgentCrystal < Formula\n  version \"1.22.3-incremental-11\"\n\n  bottle do\n    rebuild 1\n  end\n\n  depends_on \"pkgconf\"\nend\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            path = pathlib.Path(temporary) / "agent-crystal.rb"
+            path.write_text(formula)
+            accepted = SDK.formula_sha256(path)
+            path.write_text(formula.replace("rebuild 1", "rebuild 2"))
+            self.assertEqual(SDK.formula_sha256(path), accepted)
+            path.write_text(formula.replace("incremental-11", "incremental-12"))
+            self.assertNotEqual(SDK.formula_sha256(path), accepted)
+
+
+class FormulaSourceTest(unittest.TestCase):
+    FORMULA = "class AgentCrystal < Formula\n  version \"1.22.3-incremental-11\"\n\n  bottle do\n    rebuild 1\n  end\n\n  depends_on \"pkgconf\"\nend\n"
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        root = pathlib.Path(self.temporary.name)
+        self.repository = root / "checkout"
+        self.prefix = root / "keg"
+        self.checkout_formula = self.repository / "Formula/agent-crystal.rb"
+        self.installed_formula = self.prefix / ".brew/agent-crystal.rb"
+        for path in (self.checkout_formula, self.installed_formula):
+            path.parent.mkdir(parents=True)
+            path.write_text(self.FORMULA)
+        self.expected = {"formula_sha256": SDK.formula_sha256(self.checkout_formula)}
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_checkout_formula_accepts_exact_source_and_bottle_only_change(self):
+        SDK.verify_checkout_formula(self.repository, self.expected)
+        self.checkout_formula.write_text(self.FORMULA.replace("rebuild 1", "rebuild 2"))
+        SDK.verify_checkout_formula(self.repository, self.expected)
+
+    def test_checkout_formula_refuses_one_character_change(self):
+        self.checkout_formula.write_text(self.FORMULA.replace("incremental-11", "incremental-12"))
+        with self.assertRaisesRegex(SDK.QualificationError, "^Alpha formula differs from its accepted source$"):
+            SDK.verify_checkout_formula(self.repository, self.expected)
+        SDK.verify_installed_formula(self.prefix, self.expected)
+
+    def test_installed_formula_accepts_exact_source_and_bottle_only_change(self):
+        SDK.verify_installed_formula(self.prefix, self.expected)
+        self.installed_formula.write_text(self.FORMULA.replace("rebuild 1", "rebuild 2"))
+        SDK.verify_installed_formula(self.prefix, self.expected)
+
+    def test_installed_formula_refuses_one_character_change(self):
+        self.installed_formula.write_text(self.FORMULA.replace("incremental-11", "incremental-12"))
+        with self.assertRaisesRegex(SDK.QualificationError, "^Installed formula source differs$"):
+            SDK.verify_installed_formula(self.prefix, self.expected)
+        SDK.verify_checkout_formula(self.repository, self.expected)
 
 
 class CompilerWrapperTest(unittest.TestCase):
