@@ -38,6 +38,9 @@ when "brew"
     puts ENV.fetch("FIXTURE_BREW_PREFIX")
   when ["shellenv"]
     puts "export PATH=#{Shellwords.escape(ENV.fetch('FIXTURE_BIN'))}"
+  when ["--version"]
+    puts ENV.fetch("FIXTURE_BREW_VERSION_LINE")
+    puts "Homebrew/homebrew-core (fixture)"
   else
     if ARGV.first == "tap"
       exit Integer(ENV.fetch("FIXTURE_TAP_EXIT", "0"))
@@ -198,6 +201,7 @@ FIXTURE
       "FIXTURE_ALPHA_RESULT" => options.fetch(:alpha_result, "42"),
       "FIXTURE_TAP_EXIT" => options.fetch(:tap_exit, "0"),
       "FIXTURE_TRUST_EXIT" => options.fetch(:trust_exit, "0"),
+      "FIXTURE_BREW_VERSION_LINE" => options.fetch(:brew_version_line, "Homebrew 7.0.20"),
       "FIXTURE_DOWNLOAD_EXIT" => options.fetch(:download_exit, "0"),
       "FIXTURE_BOOTSTRAP_EXIT" => options.fetch(:bootstrap_exit, "0")
     }
@@ -427,6 +431,25 @@ FIXTURE
                             "Refusal must precede the bootstrap download, its checksum and every Homebrew command")
         end
       end
+      [["custom_tap_homebrew_6_0_2_success", "Homebrew 6.0.2"], ["custom_tap_homebrew_6_0_10_success", "Homebrew 6.0.10-3-gabcdef0"]].each do |name, version_line|
+        outcomes << run_case(temporary, name, installer, custom_tap: true, brew_version_line: version_line) do |result, events, _details, _tap|
+          expect_success(result, events)
+          require_condition(events.count { |row| row["command"] == "brew" && row["arguments"] == ["--version"] } == 1, "A local checkout must read the Homebrew version once")
+        end
+      end
+      [["custom_tap_homebrew_6_0_1_refusal", "Homebrew 6.0.1", "error: Homebrew 6.0.1 cannot trust a formula from a local checkout; run brew update to get Homebrew 6.0.2 or later"],
+       ["custom_tap_homebrew_5_1_15_refusal", "Homebrew 5.1.15", "error: Homebrew 5.1.15 cannot trust a formula from a local checkout; run brew update to get Homebrew 6.0.2 or later"],
+       ["custom_tap_unreadable_homebrew_version_refusal", "Homebrew >=4.3.0 (shallow or no git repository)", "error: Cannot read the Homebrew version from: Homebrew >=4.3.0 (shallow or no git repository)"]].each do |name, version_line, message|
+        outcomes << run_case(temporary, name, installer, custom_tap: true, brew_version_line: version_line) do |result, events, _details, _tap|
+          require_condition(result[:exit_status] != 0 && result[:stderr].include?(message), "An unsupported Homebrew must be refused with its exact message")
+          require_condition(events.none? { |row| row["command"] == "brew" && %w(tap trust install).include?(row["arguments"].first) },
+                            "An unsupported Homebrew must be refused before tapping, trusting or installing")
+        end
+      end
+      outcomes << run_case(temporary, "published_tap_homebrew_6_0_1_success", installer, brew_version_line: "Homebrew 6.0.1") do |result, events, _details, _tap|
+        expect_success(result, events)
+        require_condition(events.none? { |row| row["command"] == "brew" && row["arguments"] == ["--version"] }, "The published tap path must not depend on the Homebrew version")
+      end
       outcomes << run_case(temporary, "formula_at_plus_punctuation_accepted", installer, formula: "fixture/alpha/fixture-alpha@1.2+x") do |result, events, _details, _tap|
         expect_success(result, events, "fixture/alpha/fixture-alpha@1.2+x")
       end
@@ -454,7 +477,7 @@ FIXTURE
       end
     end
     require_condition(Digest::SHA256.file(path).hexdigest == source_hash, "Original installer source changed during behavioral tests")
-    require_condition(outcomes.length == 46, "Complete installer behavioral roster required")
+    require_condition(outcomes.length == 52, "Complete installer behavioral roster required")
     outcomes.each { |row| row[:passed] = true }
     report = {
       passed: true, scope: "Whole-script private-command behavioral fixtures; official Homebrew bootstrap execution and public/clean-device installation remain separate gates",

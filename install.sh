@@ -155,6 +155,21 @@ validate_formula() {
     die "AGENT_CRYSTAL_FORMULA ${formula} is not in tap ${AGENT_CRYSTAL_TAP}, which the local checkout is registered as"
 }
 
+# Homebrew 6.0.0 and 6.0.1 refuse `brew trust --formula` for a formula in a
+# custom-remote tap; 6.0.2 is the first release that trusts one, so a local
+# checkout needs it. Versions are compared as numbers (6.0.10 is newer than 6.0.2).
+require_local_tap_trust() {
+  local output version_line version_pattern='^Homebrew ([0-9]+)\.([0-9]+)\.([0-9]+)'
+  output="$(brew --version)"
+  version_line="${output%%$'\n'*}"
+  [[ "${version_line}" =~ ${version_pattern} ]] ||
+    die "Cannot read the Homebrew version from: ${version_line}"
+  local major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}"
+  if (( 10#${major} < 6 || (10#${major} == 6 && 10#${minor} == 0 && 10#${patch} < 2) )); then
+    die "Homebrew ${major}.${minor}.${patch} cannot trust a formula from a local checkout; run brew update to get Homebrew 6.0.2 or later"
+  fi
+}
+
 install_formula() {
   local formula
   formula="$(qualified_formula)"
@@ -162,6 +177,7 @@ install_formula() {
     # Newer Homebrew refuses to install a formula from a bare file path
     # ("Homebrew requires formulae to be in a tap"), so register the
     # checkout containing the formula as the tap and install through it.
+    require_local_tap_trust
     local tap_dir
     tap_dir="$(cd "$(dirname "${AGENT_CRYSTAL_FORMULA_PATH}")/.." && pwd)"
     log "Registering ${tap_dir} as tap ${AGENT_CRYSTAL_TAP}"
