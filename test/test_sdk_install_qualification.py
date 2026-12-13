@@ -247,6 +247,47 @@ class FormulaReceiptTest(unittest.TestCase):
             self.assertNotEqual(SDK.formula_sha256(path), accepted)
 
 
+class FormulaSourceTest(unittest.TestCase):
+    FORMULA = "class AgentCrystal < Formula\n  version \"1.22.3-incremental-11\"\n\n  bottle do\n    rebuild 1\n  end\n\n  depends_on \"pkgconf\"\nend\n"
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        root = pathlib.Path(self.temporary.name)
+        self.repository = root / "checkout"
+        self.prefix = root / "keg"
+        self.checkout_formula = self.repository / "Formula/agent-crystal.rb"
+        self.installed_formula = self.prefix / ".brew/agent-crystal.rb"
+        for path in (self.checkout_formula, self.installed_formula):
+            path.parent.mkdir(parents=True)
+            path.write_text(self.FORMULA)
+        self.expected = {"formula_sha256": SDK.formula_sha256(self.checkout_formula)}
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_checkout_formula_accepts_exact_source_and_bottle_only_change(self):
+        SDK.verify_checkout_formula(self.repository, self.expected)
+        self.checkout_formula.write_text(self.FORMULA.replace("rebuild 1", "rebuild 2"))
+        SDK.verify_checkout_formula(self.repository, self.expected)
+
+    def test_checkout_formula_refuses_one_character_change(self):
+        self.checkout_formula.write_text(self.FORMULA.replace("incremental-11", "incremental-12"))
+        with self.assertRaisesRegex(SDK.QualificationError, "^Alpha formula differs from its accepted source$"):
+            SDK.verify_checkout_formula(self.repository, self.expected)
+        SDK.verify_installed_formula(self.prefix, self.expected)
+
+    def test_installed_formula_accepts_exact_source_and_bottle_only_change(self):
+        SDK.verify_installed_formula(self.prefix, self.expected)
+        self.installed_formula.write_text(self.FORMULA.replace("rebuild 1", "rebuild 2"))
+        SDK.verify_installed_formula(self.prefix, self.expected)
+
+    def test_installed_formula_refuses_one_character_change(self):
+        self.installed_formula.write_text(self.FORMULA.replace("incremental-11", "incremental-12"))
+        with self.assertRaisesRegex(SDK.QualificationError, "^Installed formula source differs$"):
+            SDK.verify_installed_formula(self.prefix, self.expected)
+        SDK.verify_checkout_formula(self.repository, self.expected)
+
+
 class CompilerWrapperTest(unittest.TestCase):
     def test_accepts_actual_homebrew_environment_assignments_before_exec(self):
         prefix = pathlib.Path("/home/linuxbrew/.linuxbrew")

@@ -55,7 +55,7 @@ jobs:
           provider = pathlib.Path(sys.executable).resolve()
           sys.argv = [str(source),
               "--driver", "test/sdk_install_qualification.py",
-              "--driver-sha256", "ba6ff78758c74ae59d33f284573f3fb9f4c77141549e611ca1e1b5f1cf832126",
+              "--driver-sha256", "8b787571da9fa743cb69f503e30fc3674e04727cafe83098e24ac507a397cf40",
               "--source-sha256", expected_source,
               "--python-sha256", hashlib.sha256(provider.read_bytes()).hexdigest(),
               "--python-version", platform.python_version(),
@@ -138,7 +138,7 @@ jobs:
           import sys
 
           source = pathlib.Path("test/sdk_cpu_diagnostic.py").resolve()
-          expected = "aa94b79f5b7aef50eba341a3c263f0a941780f53a289ad9aef84345ff70241ff"
+          expected = "883c64b3635a5ad0d168afab55740cecc7b38667c8270be7170dc31a21bb712b"
           if hashlib.sha256(source.read_bytes()).hexdigest() != expected:
               raise SystemExit("CPU diagnostic source SHA-256 mismatch")
           provider = pathlib.Path(sys.executable).resolve()
@@ -170,7 +170,7 @@ jobs:
           sys.argv = [str(source),
               "--source-sha256", expected,
               "--driver", "test/sdk_install_qualification.py",
-              "--driver-sha256", "ba6ff78758c74ae59d33f284573f3fb9f4c77141549e611ca1e1b5f1cf832126",
+              "--driver-sha256", "8b787571da9fa743cb69f503e30fc3674e04727cafe83098e24ac507a397cf40",
               "--linux-reader", "test/linux_projection_identity.py",
               "--linux-reader-sha256", "aa8d0764cc36fc1be2136d8b6649dc2d44bdbc093e60ab8321e9a1649ff2a6eb",
               "--source-lock", "test/sdk_source_lock.json",
