@@ -105,6 +105,28 @@ readonly NAME_LETTERS="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234
 readonly TAP_COMPONENT_PATTERN="[${NAME_LETTERS}.-]+"
 readonly FORMULA_NAME_PATTERN="[${NAME_LETTERS}+.@-]+"
 
+# Homebrew 7.0.20's Tap.fetch drops one leading homebrew- or linuxbrew- from
+# the repository and compares tap names without regard to case.
+canonical_tap() {
+  local user="${1%%/*}" repository="${1#*/}"
+  case "${repository}" in
+    homebrew-*) repository="${repository#homebrew-}" ;;
+    linuxbrew-*) repository="${repository#linuxbrew-}" ;;
+  esac
+  printf '%s/%s\n' "${user}" "${repository}"
+}
+
+same_tap() {
+  local left right status
+  left="$(canonical_tap "$1")"
+  right="$(canonical_tap "$2")"
+  shopt -s nocasematch
+  [[ "${left}" == "${right}" ]]
+  status=$?
+  shopt -u nocasematch
+  return "${status}"
+}
+
 validate_tap() {
   local tap_pattern="^${TAP_COMPONENT_PATTERN}/${TAP_COMPONENT_PATTERN}$"
   [[ "${AGENT_CRYSTAL_TAP}" =~ ${tap_pattern} ]] ||
@@ -129,7 +151,7 @@ validate_formula() {
   [[ -z "${AGENT_CRYSTAL_FORMULA_PATH}" ]] && return 0
   local formula
   formula="$(qualified_formula)"
-  [[ "${formula%/*}" == "${AGENT_CRYSTAL_TAP}" ]] ||
+  same_tap "${formula%/*}" "${AGENT_CRYSTAL_TAP}" ||
     die "AGENT_CRYSTAL_FORMULA ${formula} is not in tap ${AGENT_CRYSTAL_TAP}, which the local checkout is registered as"
 }
 

@@ -397,6 +397,7 @@ FIXTURE
       [["tap_missing_component_refusal", "fixture", "must be user/repository"],
        ["tap_extra_component_refusal", "fixture/alpha/extra", "must be user/repository"],
        ["tap_empty_user_refusal", "/alpha", "must be user/repository"],
+       ["tap_empty_repository_refusal", "fixture/", "must be user/repository"],
        ["tap_whitespace_refusal", "fixture/al pha", "must be user/repository"],
        ["tap_dot_user_refusal", "./alpha", "must not use . or .. as its user or repository"],
        ["tap_dot_dot_repository_refusal", "fixture/..", "must not use . or .. as its user or repository"]].each do |name, tap_value, message|
@@ -406,6 +407,18 @@ FIXTURE
           require_condition(events.none? { |row| %w(curl shasum brew).include?(row["command"]) } && !details[:bootstrap_fixture_executed],
                             "A malformed tap must be refused before the bootstrap download, its checksum and every Homebrew command")
         end
+      end
+      [["custom_tap_prefixed_equivalent_success", "fixture/homebrew-alpha"], ["custom_tap_capitalized_equivalent_success", "Fixture/Alpha"]].each do |name, tap_value|
+        outcomes << run_case(temporary, name, installer, custom_tap: true, tap: tap_value, formula: QUALIFIED_FORMULA) do |result, events, _details, tap|
+          expect_success(result, events)
+          require_condition(events.any? { |row| row["command"] == "brew" && row["arguments"] == ["tap", "--custom-remote", tap_value, tap] }, "An equivalent tap name must register the local checkout as given")
+        end
+      end
+      outcomes << run_case(temporary, "custom_tap_unprefixed_lookalike_refusal", installer, missing_brew: true, custom_tap: true, tap: "fixture/homebrewalpha", formula: QUALIFIED_FORMULA) do |result, events, details, _tap|
+        require_condition(result[:exit_status] != 0 && result[:stderr].include?("error: AGENT_CRYSTAL_FORMULA #{QUALIFIED_FORMULA} is not in tap fixture/homebrewalpha, which the local checkout is registered as"),
+                          "A tap that only resembles the prefixed form must be refused with its exact message")
+        require_condition(events.none? { |row| %w(curl shasum brew).include?(row["command"]) } && !details[:bootstrap_fixture_executed],
+                          "Refusal must precede the bootstrap download, its checksum and every Homebrew command")
       end
       outcomes << run_case(temporary, "formula_at_plus_punctuation_accepted", installer, formula: "fixture/alpha/fixture-alpha@1.2+x") do |result, events, _details, _tap|
         expect_success(result, events, "fixture/alpha/fixture-alpha@1.2+x")
@@ -434,7 +447,7 @@ FIXTURE
       end
     end
     require_condition(Digest::SHA256.file(path).hexdigest == source_hash, "Original installer source changed during behavioral tests")
-    require_condition(outcomes.length == 40, "Complete installer behavioral roster required")
+    require_condition(outcomes.length == 44, "Complete installer behavioral roster required")
     outcomes.each { |row| row[:passed] = true }
     report = {
       passed: true, scope: "Whole-script private-command behavioral fixtures; official Homebrew bootstrap execution and public/clean-device installation remain separate gates",
