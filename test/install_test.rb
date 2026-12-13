@@ -265,7 +265,12 @@ FIXTURE
     install_index = brew.index { |arguments| arguments.first == "install" }
     require_condition(brew.count { |arguments| arguments.first == "trust" } == 1, "Installer must trust exactly once")
     require_condition(brew[trust_index] == ["trust", "--formula", formula], "Installer must trust only the fully qualified formula #{formula}")
-    require_condition(brew[install_index].last == formula, "Installer must install the fully qualified formula #{formula}")
+    require_condition(brew.count { |arguments| arguments.first == "tap" } == 1, "Installer must tap exactly once")
+    local_checkout = brew[tap_index][1] == "--custom-remote"
+    require_condition(local_checkout ? brew[tap_index].length == 4 : brew[tap_index].length == 2,
+                      "Installer must tap with exactly `tap TAP` or `tap --custom-remote TAP PATH`")
+    expected_install = local_checkout ? ["install", "--build-from-source", formula] : ["install", formula]
+    require_condition(brew[install_index] == expected_install, "Installer must run exactly `brew #{expected_install.join(" ")}`")
     require_condition(tap_index < trust_index && trust_index < install_index, "Installer must tap, then trust, then install")
   end
 

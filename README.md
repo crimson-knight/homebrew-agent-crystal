@@ -34,6 +34,9 @@ tap. (A `brew install` of the full formula name also trusts that one formula on
 its own, so `brew install crimson-knight/agent-crystal/agent-crystal` alone
 works too.)
 
+`brew trust` arrived in Homebrew 6.0.0. Check yours with `brew --version`; if it
+prints a version below 6, run `brew update` first.
+
 A formula from another tap that depends on `agent-crystal`, such as Amber's
 `amberframework/amber_cli/amber_cli`, needs this tap tapped and this formula
 trusted first: Homebrew neither taps nor trusts a dependency's tap for you.
@@ -77,7 +80,8 @@ before execution. The installer uses existing Homebrew when available. When
 Homebrew is needed, it downloads the official bootstrap at commit
 `be041513824fd2666a0e93cf5c3b0ca3bb0eb4b6` and requires SHA-256
 `5f333bbe53bc490e51e7ccb1df8779b3dd6ee73a1a7379efda216edb08ccb148`
-before running that file. The installer adds the tap, trusts the formula by its
+before running that file. An existing Homebrew must be version 6 or later
+(`brew update` upgrades it), since the installer runs `brew trust`. The installer adds the tap, trusts the formula by its
 full name (`AGENT_CRYSTAL_FORMULA`, or the tap plus `agent-crystal`), then
 installs it.
 
