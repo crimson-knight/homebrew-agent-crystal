@@ -1,6 +1,32 @@
-# Agent Crystal Homebrew Tap
+<a href="#install">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/hero-dark.svg">
+  <img src="docs/brand/hero-light.svg" width="100%" alt="The Agent Crystal tap: install crystal-alpha in seconds. A gold-capped bottle holds a gem, and three command names appear beside it: crystal-alpha, agent-crystal, acrystal. Install with brew install crimson-knight/agent-crystal/agent-crystal.">
+</picture>
+</a>
 
-This tap packages Agent Crystal and installs three command names:
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/badges-dark.svg">
+    <img src="docs/brand/badges-light.svg" width="860" alt="macOS arm64 · Linux arm64 · Linux x86_64 · bottles pinned by SHA-256 · Apache-2.0">
+  </picture>
+</p>
+
+<p align="center">
+  <b>The Homebrew tap for <a href="https://github.com/crimson-knight/crystal">crystal-alpha</a>, the Crystal compiler built for incremental builds and WebAssembly.</b><br>
+  One formula, <code>agent-crystal</code>, installs three command names for one compiler.
+</p>
+
+<br>
+
+## Install
+
+```bash
+brew install crimson-knight/agent-crystal/agent-crystal
+crystal-alpha --version
+```
+
+Using the full formula name tells Homebrew to trust just this formula. It installs three commands:
 
 - `acrystal`
 - `agent-crystal`
@@ -10,12 +36,12 @@ This tap packages Agent Crystal and installs three command names:
 `crystal-alpha` is the entry point used by Amber V2 and the memory-budget tools.
 All three commands use the same compiler backend and standard library.
 
-## Install
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/tap-terminal-dark.svg">
+  <img src="docs/brand/tap-terminal-light.svg" width="100%" alt="A terminal: acrystal --version, agent-crystal --version and crystal-alpha --version each print Crystal 1.22.3 with LLVM 21.1.8 and the default target.">
+</picture>
 
-```bash
-brew tap crimson-knight/agent-crystal
-brew install agent-crystal
-```
+`crystal-alpha --version` reports the compiler version. `brew list --versions agent-crystal` reports the installed package version, including the incremental release suffix.
 
 ## Checksum-verified installer
 
@@ -29,7 +55,7 @@ curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
 printf '%s  %s\n' \
   970e0e1c0d72cd9c3041220662d65d391edcac42eed7acb7849a7704817c9dcb \
   install-agent-crystal.sh | shasum -a 256 --check
-bash install-agent-crystal.sh
+AGENT_CRYSTAL_FORMULA=crimson-knight/agent-crystal/agent-crystal bash install-agent-crystal.sh
 )
 ```
 
@@ -38,7 +64,8 @@ before execution. The installer uses existing Homebrew when available. When
 Homebrew is needed, it downloads the official bootstrap at commit
 `be041513824fd2666a0e93cf5c3b0ca3bb0eb4b6` and requires SHA-256
 `5f333bbe53bc490e51e7ccb1df8779b3dd6ee73a1a7379efda216edb08ccb148`
-before running that file. It then installs the `crimson-knight/agent-crystal` tap.
+before running that file. The installer adds the tap, then uses the full formula
+name supplied by `AGENT_CRYSTAL_FORMULA` to install the compiler.
 
 Installation verifies all three commands and compiles and runs an expression
 through `crystal-alpha`. CI exercises the formula and repository installer on
@@ -71,6 +98,24 @@ bottles keeps every reviewed pin. After any other edit to the formula or to a
 pinned test script, run `ruby scripts/repin_formula.rb` and review the diff.
 
 ## Releasing a compiler version
+
+```mermaid
+flowchart LR
+    tag["1. Tag and release<br/>on crimson-knight/crystal"] --> formula["2. Move the formula,<br/>repin, merge on green CI"]
+    formula --> bottles["3. Publish bottles,<br/>CPU floor, Amber vision gate"]
+    bottles --> sync["4. Sync downstream pins<br/>(one pull request each)"]
+    sync --> rebuilt["5. Publish rebuilt bottles"]
+    rebuilt --> hand["6. Do the by_hand repositories"]
+    hand --> check(["7. sync_downstreams.rb check<br/>exits 0"])
+    classDef step fill:#FBF8F2,stroke:#8A6A1F,color:#23293A
+    classDef gold fill:#DAB56E,stroke:#8A6A1F,color:#23293A
+    class tag,formula,bottles,sync,rebuilt,hand step
+    class check gold
+```
+
+<details>
+<summary><b>The steps, in order</b></summary>
+<br>
 
 A release is done when every tool built with the compiler is rebuilt on it, not
 when this formula moves. In order:
@@ -144,6 +189,8 @@ when this formula moves. In order:
 
 A repository that starts pinning the compiler gets its entry in `downstreams.json`
 in the same pull request.
+
+</details>
 
 ## Lean by default
 
@@ -219,3 +266,19 @@ acrystal --version
 agent-crystal --version
 crystal-alpha --version
 ```
+
+## Contributing
+
+Discuss your plan on the issue, then link it from your pull request for a fresh review. The steps are in [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md). Something off? [Open an issue](../../issues/new/choose). Help is in [.github/SUPPORT.md](.github/SUPPORT.md), and security problems go privately to [SECURITY.md](SECURITY.md).
+
+## License
+
+crystal-alpha, which this tap installs, is Apache-2.0 (the formula's `license`). This repository has no LICENSE file of its own yet.
+
+<br>
+
+<p align="center"><sub>Built and maintained by</sub></p>
+<p align="center"><a href="https://agentc.consulting"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wordmark-dark.png">
+  <img src="docs/brand/wordmark-light.png" alt="AgentC Consulting" width="220">
+</picture></a></p>

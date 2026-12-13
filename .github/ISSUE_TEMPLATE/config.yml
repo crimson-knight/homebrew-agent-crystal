@@ -1,0 +1,14 @@
+# Every issue starts from a form, so it arrives in the shape someone with no
+# history in the project can pick up (.github/CONTRIBUTING.md, "How work is
+# stated"). Security reports never go to a public issue.
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/crimson-knight/homebrew-agent-crystal/security/advisories/new
+    about: Report it privately through GitHub private vulnerability reporting, as SECURITY.md describes. Never in a public issue.
+  - name: Read the install guide
+    url: https://github.com/crimson-knight/homebrew-agent-crystal#install
+    about: Install, bottles, the checksum-verified installer and the commands the formula provides.
+  - name: Need this work done for your business?
+    url: https://agentc.consulting
+    about: AgentC Consulting builds and maintains this project. Email agent_c@agentc.consulting.
