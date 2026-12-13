@@ -41,7 +41,7 @@ Every pull request is reviewed by a fresh reviewer who did not write it, whoever
 - Something listed under "What done looks like" on the issue that the change does not do.
 - A claim in the description that the diff contradicts.
 - Work that can get stuck with no recovery: a job, fiber or connection that can stop without reaching success or a visible failure.
-- A change to a public method, setting or default with no upgrade note.
+- This repository applies a stricter rule than Amber’s advisory guidance. A change to a public method, setting or default requires an upgrade note before merge.
 - A missing boundary test: for each new or changed behavior, specs for the smallest valid value, the largest valid value and one step outside each, with the specific error asserted.
 - A deleted, skipped or loosened spec without a reason and a same-layer replacement.
 - An unpinned dependency, or a CI action not pinned to a full commit SHA.
@@ -54,4 +54,4 @@ Every pull request is reviewed by a fresh reviewer who did not write it, whoever
 - Formulae follow `brew style`; after any edit to `Formula/agent-crystal.rb` or a pinned test script, run `ruby scripts/repin_formula.rb` and review the diff.
 - Scripts are Ruby 2.6-compatible (`/usr/bin/ruby`) and have a test in `test/`.
 
-The release procedure (formula, bottles, downstream pins) is in the [README](../README.md#releasing-a-compiler-version); a release is done only when `scripts/sync_downstreams.rb check` passes.
+The release procedure (formula, bottles, downstream pins) is in the [README](../README.md#releasing-a-compiler-version); a release is done only when `ruby scripts/sync_downstreams.rb check` passes.

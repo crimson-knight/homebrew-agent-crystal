@@ -273,7 +273,7 @@ Discuss your plan on the issue, then link it from your pull request for a fresh 
 
 ## License
 
-crystal-alpha, which this tap installs, is Apache-2.0 (the formula's `license`). This repository has no LICENSE file of its own yet. The README art is built by `docs/brand/source/`.
+crystal-alpha, which this tap installs, is Apache-2.0 (the formula's `license`). This repository has no LICENSE file of its own yet.
 
 <br>
 
