@@ -1,5 +1,7 @@
 # Supply GitHub's release JSON on stdin, as in verify-bottles.yml.
 require "json"
+require "tmpdir"
+require "yaml"
 require "minitest/autorun"
 require_relative "../scripts/sync_downstreams"
 
@@ -26,10 +28,25 @@ class BottlePinsTest < Minitest::Test
     end
   end
 
+  def parse_pins(text)
+    block = text[DownstreamSync::BOTTLE_BLOCK_PATTERN].to_s
+    pins = block.scan(DownstreamSync::BOTTLE_SHA256_PATTERN)
+    raise "Malformed bottle SHA-256" unless block.scan(/^    sha256 /).length == pins.length
+
+    pins
+  end
+
   def setup
-    block = FORMULA[DownstreamSync::BOTTLE_BLOCK_PATTERN].to_s
-    @pins = block.scan(DownstreamSync::BOTTLE_SHA256_PATTERN)
-    assert_equal block.scan(/^    sha256 /).length, @pins.length, "Malformed bottle SHA-256"
+    @pins = parse_pins(FORMULA)
+  end
+
+  def test_malformed_digest_text
+    @pins.each do |_tag, digest|
+      ["", "a" * 63, "a" * 65, "g" * 64].each do |invalid|
+        error = assert_raises(RuntimeError) { parse_pins(FORMULA.sub(digest, invalid)) }
+        assert_equal "Malformed bottle SHA-256", error.message
+      end
+    end
   end
 
   def test_published_bottles_match_the_formula
@@ -59,5 +76,65 @@ class BottlePinsTest < Minitest::Test
       error = assert_raises(RuntimeError) { check_pins(changed) }
       assert_equal "SHA-256 mismatch for #{tag}", error.message
     end
+  end
+end
+
+# Exercise the verifier's own fetch and checkout with two local commits.
+class VerifyBottleRefTest < Minitest::Test
+  STEPS = YAML.load_file(File.expand_path("../.github/workflows/verify-bottles.yml", __dir__))
+    .fetch("jobs").fetch("verify").fetch("steps")
+
+  def git(*args)
+    out, status = Open3.capture2e("git", *args, chdir: @dir)
+    assert status.success?, out
+    out.strip
+  end
+
+  def setup
+    @dir = Dir.mktmpdir
+    git("init", "-q")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.com")
+    tree = git("write-tree")
+    @dispatch = git("commit-tree", tree, "-m", "Dispatch")
+    @explicit = git("commit-tree", tree, "-p", @dispatch, "-m", "Caller")
+    git("update-ref", "refs/heads/source", @explicit)
+    git("remote", "add", "origin", @dir)
+  end
+
+  def teardown
+    FileUtils.remove_entry(@dir)
+  end
+
+  def checkout(ref)
+    selector = STEPS.find { |entry| entry["id"] == "tap" }
+    initial = STEPS.find { |entry| entry["uses"].to_s.start_with?("actions/checkout@") }
+    restore = STEPS.find { |entry| entry["name"] == "Put the tap at the commit under test" }
+    assert_equal "${{ inputs.ref }}", selector.fetch("env").fetch("REQUESTED_REF")
+    assert_equal "${{ steps.tap.outputs.ref }}", initial.fetch("with").fetch("ref")
+    assert_equal "${{ steps.tap.outputs.ref }}", restore.fetch("env").fetch("COMMIT")
+    output = File.join(@dir, "outputs")
+    env = {"GITHUB_OUTPUT" => output, "REQUESTED_REF" => ref, "GITHUB_SHA" => @dispatch}
+    _, err, status = Open3.capture3(env, "bash", "-eo", "pipefail", "-c", selector.fetch("run"), chdir: @dir)
+    assert status.success?, err
+    commit = File.readlines(output).last.chomp.sub(/\Aref=/, "")
+    script = "brew() { pwd; }\n" + restore.fetch("run")
+    Open3.capture3({"COMMIT" => commit, "LC_ALL" => "C"}, "bash", "-eo", "pipefail", "-c", script, chdir: @dir)
+  end
+
+  def test_explicit_caller_and_manual_dispatch
+    [[@explicit, @explicit], [nil, @dispatch], ["", @dispatch]].each do |input, expected|
+      out, err, status = checkout(input)
+      assert status.success?, err
+      assert_equal "tap is at #{expected}\n", out
+      assert_equal expected, git("rev-parse", "HEAD")
+    end
+  end
+
+  def test_unresolvable_caller_ref_stops_checkout
+    out, err, status = checkout("missing-ref")
+    assert_equal 128, status.exitstatus
+    assert_equal "fatal: couldn't find remote ref missing-ref", err.strip
+    assert_empty out
   end
 end
