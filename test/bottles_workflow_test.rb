@@ -58,6 +58,10 @@ class BottlesWorkflowTest < Minitest::Test
     assert_phase(SOURCE, "build")
   end
 
+  def test_single_character_version_builds
+    assert_phase(SOURCE.sub("1.22.3-incremental-11", "1"), "build")
+  end
+
   def test_three_platforms_verify_the_dispatch_commit
     assert_phase(pinned, "verify")
     assert_equal "needs.phase.outputs.phase == 'build'", JOBS.fetch("build").fetch("if")
@@ -68,6 +72,8 @@ class BottlesWorkflowTest < Minitest::Test
   def test_refuses_missing_extra_duplicate_or_malformed_pins
     [[], PINS.drop(1), PINS + [PINS.first], PINS + [PINS.first.sub("arm64_tahoe", "other")],
      PINS.map { |pin| pin.sub("b" * 64, "b" * 63) }, PINS.map { |pin| pin.sub("b" * 64, "b" * 65) },
+     [PINS.first.sub("b" * 64, "b" * 63 + "g"), *PINS.drop(1)],
+     [PINS.first.sub("b" * 64, ""), *PINS.drop(1)],
      [PINS.first, PINS.first, PINS.last]].each do |pins|
       assert_refusal(pinned(pins), "Expected one SHA-256 for each supported bottle")
     end
@@ -75,6 +81,8 @@ class BottlesWorkflowTest < Minitest::Test
 
   def test_refuses_wrong_ref_missing_formula_and_incomplete_block
     assert_refusal(nil, "Missing formula")
+    assert_refusal(SOURCE, "Dispatch bottles from main", nil)
+    assert_refusal(SOURCE, "Dispatch bottles from main", "")
     assert_refusal(SOURCE, "Dispatch bottles from main", "refs/heads/dev")
     assert_refusal("", "Missing formula version or source SHA-256")
     assert_refusal(pinned.sub("  bottle do", "  bottle do "), "Malformed bottle block")
@@ -87,7 +95,7 @@ class BottlesWorkflowTest < Minitest::Test
     assert_refusal(SOURCE.sub(/^  version .*$/, ""), error)
     assert_refusal(SOURCE.sub("1.22.3-incremental-11", ""), error)
     assert_refusal(SOURCE.sub(/^  sha256 .*$/, ""), error)
-    ["a" * 63, "a" * 65, "g" * 64].each do |digest|
+    ["", "a" * 63, "a" * 65, "a" * 63 + "g"].each do |digest|
       assert_refusal(SOURCE.sub("a" * 64, digest), error)
     end
   end
