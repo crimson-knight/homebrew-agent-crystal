@@ -112,7 +112,7 @@ on `main` at dispatch.
    ```bash
    git add Formula/agent-crystal.rb
    git commit -m "$(cat "$pins/bottles/release_tag.txt"): bottles for $(cat "$pins/bottles/bottle_tags.txt")"
-   git push
+   git push --set-upstream origin HEAD
    ```
 
 4. After review, green checks and merge, dispatch the same workflow again

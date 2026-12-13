@@ -82,6 +82,81 @@ class BottlesWorkflowTest < Minitest::Test
     assert_refusal(pinned + pinned, "Malformed bottle block")
   end
 
+  def test_refuses_each_invalid_source_field_independently
+    error = "Missing formula version or source SHA-256"
+    assert_refusal(SOURCE.sub(/^  version .*$/, ""), error)
+    assert_refusal(SOURCE.sub("1.22.3-incremental-11", ""), error)
+    assert_refusal(SOURCE.sub(/^  sha256 .*$/, ""), error)
+    ["a" * 63, "a" * 65, "g" * 64].each do |digest|
+      assert_refusal(SOURCE.sub("a" * 64, digest), error)
+    end
+  end
+
+  # Use the verifier's actual run blocks. The fixture reports the same receipt
+  # field Homebrew emits and logs how far each refusal gets.
+  def verify_bottle(fault)
+    caller = JOBS.fetch("verify")
+    workflow = YAML.load_file(File.expand_path("../#{caller.fetch("uses")}", __dir__))
+    job = workflow.fetch("jobs").fetch("verify")
+    assert_equal %w[macos-26 ubuntu-24.04 ubuntu-24.04-arm], job.dig("strategy", "matrix", "os").sort
+    assert_equal "${{ matrix.os }}", job.fetch("runs-on")
+    steps = job.fetch("steps")
+    start = steps.index { |step| step["name"] == "Install from the bottle" }
+    assert start, "Missing bottle install"
+    checks = steps.drop(start)
+    checks.each do |step|
+      refute step["if"], step["name"]
+      refute step["continue-on-error"], step["name"]
+    end
+    setup = <<~'SH'
+      brew() {
+        case "$*" in
+          "install --force-bottle $FORMULA")
+            echo install
+            case "$FAULT" in
+              missing) echo "Bottle missing" >&2; return 12 ;;
+              mismatch) echo "Bottle SHA-256 mismatch" >&2; return 13 ;;
+            esac ;;
+          "info --json=v2 $FORMULA")
+            poured=true
+            if [ "$FAULT" = fallback ]; then poured=false; fi
+            printf '{"formulae":[{"installed":[{"poured_from_bottle":%s}]}]}\n' "$poured" ;;
+          "install pcre2 libyaml gmp openssl@3") echo libraries ;;
+          "test $FORMULA")
+            echo formula
+            if [ "$FAULT" = formula ]; then echo "Formula failed" >&2; return 14; fi ;;
+          *) echo "Unexpected brew command" >&2; return 15 ;;
+        esac
+      }
+      acrystal() { test "$*" = "--version" && echo version; }
+      crystal-alpha() {
+        test "$*" = "eval puts 40 + 2" || return 16
+        if [ "$FAULT" = smoke ]; then echo 41; else echo 42; fi
+      }
+    SH
+    FileUtils.mkdir_p(File.join(@dir, "scripts"))
+    File.write(File.join(@dir, "scripts/check_keg_cpu_floor.rb"), <<~'SCRIPT')
+      abort "Wrong CPU input" unless ARGV == [ENV.fetch("FORMULA")]
+      puts "cpu"
+      abort "CPU failed" if ENV["FAULT"] == "cpu"
+    SCRIPT
+    env = {"FAULT" => fault, "FORMULA" => workflow.fetch("env").fetch("FORMULA")}
+    commands = checks.map { |step| step.fetch("run") }.join("\n")
+    out, err, status = Open3.capture3(env, "bash", "-eo", "pipefail", "-c", setup + commands, chdir: @dir)
+    [status.exitstatus, out.lines.map(&:chomp), err.chomp]
+  end
+
+  def test_verifier_pours_and_stops_at_each_failure
+    success = %w[install poured_from_bottle=true version libraries formula cpu]
+    assert_equal [0, success, ""], verify_bottle("none")
+    assert_equal [12, ["install"], "Bottle missing"], verify_bottle("missing")
+    assert_equal [13, ["install"], "Bottle SHA-256 mismatch"], verify_bottle("mismatch")
+    assert_equal [1, %w[install poured_from_bottle=false], ""], verify_bottle("fallback")
+    assert_equal [1, success.take(3), ""], verify_bottle("smoke")
+    assert_equal [14, success.take(5), "Formula failed"], verify_bottle("formula")
+    assert_equal [1, success, "CPU failed"], verify_bottle("cpu")
+  end
+
   def git(*args)
     output, status = Open3.capture2e("git", *args, chdir: @dir)
     assert status.success?, output
