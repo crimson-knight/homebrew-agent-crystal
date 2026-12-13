@@ -81,7 +81,20 @@ ensure_brew_shellenv() {
   eval "$("${brew_prefix}/bin/brew" shellenv)"
 }
 
+# Homebrew 6 and later load a formula from a non-official tap only after it is
+# trusted, so the installer trusts exactly this formula, by its full name,
+# before installing it.
+qualified_formula() {
+  if [[ "${AGENT_CRYSTAL_FORMULA}" == */*/* ]]; then
+    printf '%s\n' "${AGENT_CRYSTAL_FORMULA}"
+  else
+    printf '%s/%s\n' "${AGENT_CRYSTAL_TAP}" "${AGENT_CRYSTAL_FORMULA}"
+  fi
+}
+
 install_formula() {
+  local formula
+  formula="$(qualified_formula)"
   if [[ -n "${AGENT_CRYSTAL_FORMULA_PATH}" ]]; then
     # Newer Homebrew refuses to install a formula from a bare file path
     # ("Homebrew requires formulae to be in a tap"), so register the
@@ -90,16 +103,21 @@ install_formula() {
     tap_dir="$(cd "$(dirname "${AGENT_CRYSTAL_FORMULA_PATH}")/.." && pwd)"
     log "Registering ${tap_dir} as tap ${AGENT_CRYSTAL_TAP}"
     brew tap --custom-remote "${AGENT_CRYSTAL_TAP}" "${tap_dir}"
-    log "Installing ${AGENT_CRYSTAL_TAP}/${AGENT_CRYSTAL_FORMULA} from local tap"
-    brew install --build-from-source "${AGENT_CRYSTAL_TAP}/${AGENT_CRYSTAL_FORMULA}"
+    log "Trusting ${formula}"
+    brew trust --formula "${formula}"
+    log "Installing ${formula} from local tap"
+    brew install --build-from-source "${formula}"
     return 0
   fi
 
   log "Tapping ${AGENT_CRYSTAL_TAP}"
   brew tap "${AGENT_CRYSTAL_TAP}"
 
-  log "Installing ${AGENT_CRYSTAL_FORMULA}"
-  brew install "${AGENT_CRYSTAL_FORMULA}"
+  log "Trusting ${formula}"
+  brew trust --formula "${formula}"
+
+  log "Installing ${formula}"
+  brew install "${formula}"
 }
 
 verify_install() {

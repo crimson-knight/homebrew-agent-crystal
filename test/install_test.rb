@@ -41,6 +41,8 @@ when "brew"
   else
     if ARGV.first == "tap"
       exit Integer(ENV.fetch("FIXTURE_TAP_EXIT", "0"))
+    elsif ARGV.first == "trust"
+      exit Integer(ENV.fetch("FIXTURE_TRUST_EXIT", "0"))
     elsif ARGV.first == "install"
       commands = ["acrystal", "agent-crystal", "crystal-alpha"]
       commands.delete("crystal-alpha") if ENV["FIXTURE_MISSING_ALPHA"] == "1"
@@ -186,7 +188,7 @@ FIXTURE
     File.write(formula, "# Private formula path fixture\n")
     environment = {
       "HOME" => home, "PATH" => commands, "TMPDIR" => temporary, "LC_ALL" => "C", "TZ" => "UTC",
-      "AGENT_CRYSTAL_TAP" => "fixture/alpha", "AGENT_CRYSTAL_FORMULA" => "fixture-alpha",
+      "AGENT_CRYSTAL_TAP" => "fixture/alpha", "AGENT_CRYSTAL_FORMULA" => options.fetch(:formula, "fixture-alpha"),
       "AGENT_CRYSTAL_FORMULA_PATH" => options[:custom_tap] ? formula : "",
       "FIXTURE_TRACE" => File.join(directory, "trace.jsonl"), "FIXTURE_BIN" => commands,
       "FIXTURE_BREW_PREFIX" => prefix, "FIXTURE_WRAPPER_PREFIX" => wrapper_prefix,
@@ -195,6 +197,7 @@ FIXTURE
       "FIXTURE_MISSING_ALPHA" => options[:missing_alpha] ? "1" : "0",
       "FIXTURE_ALPHA_RESULT" => options.fetch(:alpha_result, "42"),
       "FIXTURE_TAP_EXIT" => options.fetch(:tap_exit, "0"),
+      "FIXTURE_TRUST_EXIT" => options.fetch(:trust_exit, "0"),
       "FIXTURE_DOWNLOAD_EXIT" => options.fetch(:download_exit, "0"),
       "FIXTURE_BOOTSTRAP_EXIT" => options.fetch(:bootstrap_exit, "0")
     }
@@ -248,7 +251,23 @@ FIXTURE
                       "Whole installer must exercise the Alpha eval result")
     require_condition(events.count { |row| row["command"] == "brew" && row["arguments"].first == "install" } == 1,
                       "Successful installer must perform exactly one formula install")
+    expect_trust_before_install(events)
   end
+
+  # Homebrew 6+ refuses an untrusted non-official formula, so the installer must
+  # trust exactly the fully qualified formula after tapping and before installing it.
+  def self.expect_trust_before_install(events)
+    brew = events.select { |row| row["command"] == "brew" }.map { |row| row["arguments"] }
+    tap_index = brew.index { |arguments| arguments.first == "tap" }
+    trust_index = brew.index { |arguments| arguments.first == "trust" }
+    install_index = brew.index { |arguments| arguments.first == "install" }
+    require_condition(brew.count { |arguments| arguments.first == "trust" } == 1, "Installer must trust exactly once")
+    require_condition(brew[trust_index] == ["trust", "--formula", QUALIFIED_FORMULA], "Installer must trust only the fully qualified formula")
+    require_condition(brew[install_index].last == QUALIFIED_FORMULA, "Installer must install the fully qualified formula")
+    require_condition(tap_index < trust_index && trust_index < install_index, "Installer must tap, then trust, then install")
+  end
+
+  QUALIFIED_FORMULA = "fixture/alpha/fixture-alpha"
 
   def self.main
     root = File.expand_path("..", __dir__)
@@ -277,6 +296,14 @@ FIXTURE
         require_condition(events.any? { |row| row["command"] == "brew" && row["arguments"] == ["tap", "--custom-remote", "fixture/alpha", tap] }, "Custom tap path with spaces must remain one argument")
         require_condition(events.none? { |row| row["command"] == "brew" && row["arguments"].first == "install" }, "Failed custom tap must stop before formula install")
       end
+      outcomes << run_case(temporary, "trust_failure_before_install", installer, trust_exit: "23") do |result, events, _details, _tap|
+        require_condition(result[:exit_status] == 23, "Trust failure must propagate its actual exit")
+        require_condition(events.any? { |row| row["command"] == "brew" && row["arguments"] == ["trust", "--formula", QUALIFIED_FORMULA] }, "Trust must name the fully qualified formula")
+        require_condition(events.none? { |row| row["command"] == "brew" && row["arguments"].first == "install" }, "Failed trust must stop before formula install")
+      end
+      outcomes << run_case(temporary, "qualified_formula_name_success", installer, formula: QUALIFIED_FORMULA) do |result, events, _details, _tap|
+        expect_success(result, events)
+      end
       outcomes << run_case(temporary, "download_failure_cleanup", installer, missing_brew: true, download_exit: "22") do |result, events, details, _tap|
         require_condition(result[:exit_status] == 22, "Download failure must propagate")
         require_condition(events.none? { |row| row["command"] == "shasum" } && !details[:bootstrap_fixture_executed], "Failed download must stop before checksum/execution")
@@ -301,7 +328,7 @@ FIXTURE
       end
     end
     require_condition(Digest::SHA256.file(path).hexdigest == source_hash, "Original installer source changed during behavioral tests")
-    require_condition(outcomes.length == 9, "Complete installer behavioral roster required")
+    require_condition(outcomes.length == 11, "Complete installer behavioral roster required")
     outcomes.each { |row| row[:passed] = true }
     report = {
       passed: true, scope: "Whole-script private-command behavioral fixtures; official Homebrew bootstrap execution and public/clean-device installation remain separate gates",
