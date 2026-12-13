@@ -1,89 +1,78 @@
 #!/usr/bin/env bash
-# Boundary cases for the README installer pin parser (test/readme_installer_pin.sh
-# --parse). Each case edits one token of the real README's installer block and
-# asserts the parser's exact result. Runs offline.
+# Offline cases for test/readme_installer_pin.sh. A fake curl on PATH serves a
+# chosen file for the one https URL it is given (and fails like curl when it
+# gets none), so the README block runs as written without the network.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-parser="${root}/test/readme_installer_pin.sh"
+checker="${root}/test/readme_installer_pin.sh"
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
+mkdir "${work}/bin"
+cat > "${work}/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+output="" urls=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --output) output="$2"; shift 2 ;;
+    https://*) urls=$((urls + 1)); shift ;;
+    *) shift ;;
+  esac
+done
+if [[ "${urls}" -ne 1 ]]; then echo "curl: no URL specified" >&2; exit 2; fi
+cp "${FAKE_CURL_SOURCE}" "${output}"
+CURL
+chmod +x "${work}/bin/curl"
 
-pins="$(bash "${parser}" --parse "${root}/README.md")"
-url="${pins%%$'\n'*}"
-sum="${pins#*$'\n'}"
-commit="${url#https://raw.githubusercontent.com/crimson-knight/homebrew-agent-crystal/}"
-commit="${commit%/install.sh}"
+sum="$(shasum -a 256 "${root}/install.sh" | cut -d' ' -f1)"
+grep -q "^  ${sum} \\\\$" "${root}/README.md" || { echo "README does not pin install.sh's current SHA-256 ${sum}"; exit 1; }
+printf '# an older installer\n' | cat "${root}/install.sh" - > "${work}/stale-install.sh"
+stale_sum="$(shasum -a 256 "${work}/stale-install.sh" | cut -d' ' -f1)"
+wrong_sum="${sum:0:63}$([[ "${sum:63}" == 0 ]] && echo 1 || echo 0)"
 failures=0
 cases=0
 
-# variant NAME FROM TO: the README with the first FROM in the installer section replaced by TO.
-variant() {
+# readme_with NAME FROM TO: the README with FROM replaced by TO (FROM must occur once).
+readme_with() {
   ruby -e '
     text = File.read(ARGV[0])
-    head, tail = text.split("## Checksum-verified installer\n", 2)
-    abort "no installer section" unless tail
-    abort "variant source not found: #{ARGV[1]}" unless tail.include?(ARGV[1])
-    File.write(ARGV[3], head + "## Checksum-verified installer\n" + tail.sub(ARGV[1], ARGV[2]))
+    abort "#{ARGV[1].inspect} must occur exactly once" unless text.scan(ARGV[1]).length == 1
+    File.write(ARGV[3], text.sub(ARGV[1]) { ARGV[2] })
   ' "${root}/README.md" "$2" "$3" "${work}/$1.md"
 }
 
-expect_accept() {
+# check NAME SERVED_FILE EXPECTED_EXIT EXPECTED_LAST_LINE
+check() {
   cases=$((cases + 1))
-  local output
-  if output="$(bash "${parser}" --parse "${work}/$1.md" 2>&1)" && [[ "${output}" == "$2" ]]; then
+  local output status=0
+  output="$(PATH="${work}/bin:${PATH}" FAKE_CURL_SOURCE="$2" bash "${checker}" "${work}/$1.md" "${root}/install.sh" 2>&1)" || status=$?
+  local last="${output##*$'\n'}"
+  if { [[ "$3" == 0 && "${status}" -eq 0 ]] || [[ "$3" != 0 && "${status}" -ne 0 ]]; } && [[ "${last}" == "$4" ]]; then
     echo "ok   $1"
   else
-    echo "FAIL $1: expected acceptance with ${2//$'\n'/ }, got: ${output}"
+    echo "FAIL $1: expected exit $3 ending \"$4\", got exit ${status}: ${output}"
     failures=$((failures + 1))
   fi
 }
 
-expect_refuse() {
-  cases=$((cases + 1))
-  local output
-  if output="$(bash "${parser}" --parse "${work}/$1.md" 2>&1)"; then
-    echo "FAIL $1: accepted, expected refusal: $2"
-    failures=$((failures + 1))
-  elif [[ "${output}" == "$2" ]]; then
-    echo "ok   $1"
-  else
-    echo "FAIL $1: expected \"$2\", got \"${output}\""
-    failures=$((failures + 1))
-  fi
-}
+cp "${root}/README.md" "${work}/readme.md"
+check readme "${root}/install.sh" 0 "The README's pinned installer downloads, passes its SHA-256 check, and is this checkout's install.sh"
 
-prefix="https://raw.githubusercontent.com/crimson-knight/homebrew-agent-crystal"
-url_message="must be https://raw.githubusercontent.com/crimson-knight/homebrew-agent-crystal/<40 hex commit>/install.sh"
+readme_with stale "  ${sum} \\" "  ${stale_sum} \\"
+check stale "${work}/stale-install.sh" 1 "error: the README pinned installer differs from install.sh; repoint the pin at the commit that last changed it"
 
-variant readme "${url}" "${url}"
-expect_accept readme "${url}"$'\n'"${sum}"
+readme_with wrong_digest "  ${sum} \\" "  ${wrong_sum} \\"
+check wrong_digest "${root}/install.sh" 1 "shasum: WARNING: 1 computed checksum did NOT match"
 
-variant trailing_character "${url}" "${url}x"
-expect_refuse trailing_character "error: the installer URL ${url}x ${url_message}"
-variant other_file "${url}" "${prefix}/${commit}/install.bash"
-expect_refuse other_file "error: the installer URL ${prefix}/${commit}/install.bash ${url_message}"
-variant plain_http "${url}" "http${url#https}"
-expect_refuse plain_http "error: the installer URL http${url#https} ${url_message}"
-variant short_commit "${url}" "${prefix}/${commit:1}/install.sh"
-expect_refuse short_commit "error: the installer URL ${prefix}/${commit:1}/install.sh ${url_message}"
-variant long_commit "${url}" "${prefix}/${commit}0/install.sh"
-expect_refuse long_commit "error: the installer URL ${prefix}/${commit}0/install.sh ${url_message}"
-variant second_url "${url} \\" "${url} ${url} \\"
-expect_refuse second_url "error: the installer block must name exactly one URL, found 2"
+url_line="$(grep -E '^  https://raw\.githubusercontent\.com/crimson-knight/homebrew-agent-crystal/[0-9a-f]{40}/install\.sh \\$' "${root}/README.md")"
+readme_with commented_url "${url_line}" "  # ${url_line# }"
+check commented_url "${root}/install.sh" 1 "curl: no URL specified"
 
-variant short_sum "${sum}" "${sum:1}"
-expect_refuse short_sum "error: the installer SHA-256 ${sum:1} must be 64 lowercase hex digits"
-variant long_sum "${sum}" "${sum}0"
-expect_refuse long_sum "error: the installer SHA-256 ${sum}0 must be 64 lowercase hex digits"
-upper="$(printf '%s' "${sum}" | tr 'abcdef' 'ABCDEF')"
-variant uppercase_sum "${sum}" "${upper}"
-expect_refuse uppercase_sum "error: the installer SHA-256 ${upper} must be 64 lowercase hex digits"
-variant second_sum "${sum} \\" "${sum} ${sum} \\"
-expect_refuse second_sum "error: the installer block must name exactly one SHA-256, found 2"
+readme_with no_run_line "AGENT_CRYSTAL_FORMULA=crimson-knight/agent-crystal/agent-crystal bash install-agent-crystal.sh" "bash install-agent-crystal.sh"
+check no_run_line "${root}/install.sh" 1 "error: the installer block must run the downloaded installer exactly once as: AGENT_CRYSTAL_FORMULA=crimson-knight/agent-crystal/agent-crystal bash install-agent-crystal.sh"
 
 sed 's/^## Checksum-verified installer$/## Installer/' "${root}/README.md" > "${work}/no_section.md"
-expect_refuse no_section "error: README has no Checksum-verified installer section"
+check no_section "${root}/install.sh" 1 "error: README has no Checksum-verified installer section"
 
 echo "${cases} cases, ${failures} failed"
 [[ "${failures}" -eq 0 ]]
