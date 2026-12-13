@@ -70,6 +70,19 @@ def workflow_source_check(source_path, message):
     raise AssertionError(f'formula-ci.yml has no inline check of {source_path}')
 
 
+def workflow_argument(source_path, flag):
+    """The value formula-ci.yml passes for flag in the one inline step that runs source_path."""
+    workflow = (ROOT / '.github/workflows/formula-ci.yml').read_text()
+    blocks = [match.group(2) for match in re.finditer(r"<<'(PY|PYTHON)'\n(.*?)\n *\1\n", workflow, re.S)
+              if f'pathlib.Path("{source_path}")' in match.group(2)]
+    if len(blocks) != 1:
+        raise AssertionError(f'formula-ci.yml must run {source_path} in exactly one inline step, found {len(blocks)}')
+    values = re.findall(rf'"{re.escape(flag)}", "([0-9a-f]{{64}})"', blocks[0])
+    if len(values) != 1:
+        raise AssertionError(f'The {source_path} step must pass {flag} exactly once, found {len(values)}')
+    return values[0]
+
+
 class PinRefusal(unittest.TestCase):
     """Each changed digest pin accepts its file and refuses the neighboring digest with its exact error."""
 
@@ -92,8 +105,7 @@ class PinRefusal(unittest.TestCase):
         self.assertEqual(str(refused.exception), message)
 
     def test_native_projection_source_lock_check(self):
-        workflow = (ROOT / '.github/workflows/formula-ci.yml').read_text()
-        pinned = re.search(r'"--source-lock-sha256", "([0-9a-f]{64})"', workflow).group(1)
+        pinned = workflow_argument('test/linux_native_projection.py', '--source-lock-sha256')
         projection = load_module('test/linux_native_projection.py', 'native_projection_pin_refusal')
         lock = ROOT / 'test/sdk_source_lock.json'
         projection.pin(lock, pinned)
@@ -129,16 +141,36 @@ class PinRefusal(unittest.TestCase):
             self.assertEqual(str(refused.exception), 'Reviewed source lock SHA-256 mismatch')
 
     def test_native_projection_driver_check(self):
-        workflow = (ROOT / '.github/workflows/formula-ci.yml').read_text()
-        pinned = set(re.findall(r'"--driver-sha256", "([0-9a-f]{64})"', workflow))
-        self.assertEqual(len(pinned), 1)
-        pinned = pinned.pop()
+        pinned = workflow_argument('test/linux_native_projection.py', '--driver-sha256')
         projection = load_module('test/linux_native_projection.py', 'native_projection_driver_refusal')
         driver = ROOT / 'test/sdk_install_qualification.py'
         projection.pin(driver, pinned)
         with self.assertRaises(RuntimeError) as refused:
             projection.pin(driver, neighbor(pinned))
         self.assertEqual(str(refused.exception), 'Source/provider SHA-256 mismatch: ' + str(driver))
+
+    def test_hosted_control_driver_check(self):
+        pinned = workflow_argument('test/sdk_owned_group_controls.py', '--driver-sha256')
+        controls = load_module('test/sdk_owned_group_controls.py', 'hosted_control_driver_refusal')
+
+        class DriverAccepted(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as temporary:
+            def execute(driver_sha256):
+                arguments = types.SimpleNamespace(driver=ROOT / 'test/sdk_install_qualification.py', driver_sha256=driver_sha256,
+                    source_sha256=sha256('test/sdk_owned_group_controls.py'),
+                    python_sha256=hashlib.sha256(Path(sys.executable).resolve().read_bytes()).hexdigest(),
+                    python_version=controls.platform.python_version(), output=Path(temporary) / 'output')
+                with mock.patch.dict(controls.os.environ, {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted'}), \
+                     mock.patch.object(controls, 'runner_source_sha256', side_effect=DriverAccepted):
+                    controls.execute(arguments)
+
+            with self.assertRaises(DriverAccepted):
+                execute(pinned)
+            with self.assertRaises(controls.ControlError) as refused:
+                execute(neighbor(pinned))
+            self.assertEqual(str(refused.exception), 'Exact hosted control and reviewed driver source required')
 
     def test_cpu_diagnostic_driver_check(self):
         diagnostic = load_module('test/sdk_cpu_diagnostic.py', 'cpu_diagnostic_driver_refusal')
