@@ -40,11 +40,17 @@ jobs:
       - name: Check out tap
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Set up Homebrew
-        uses: Homebrew/actions/setup-homebrew@4790763c0a3ba4036f72634dc079c4a7dfcd4878
+      - name: Use the runner's own Homebrew
+        # A new user's Homebrew, without this checkout linked in as the tap.
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+            echo "/home/linuxbrew/.linuxbrew/sbin" >> "$GITHUB_PATH"
+          fi
 
       - name: Start from the published tap and an empty trust store
         run: |
+          brew --version
           brew untap crimson-knight/agent-crystal 2>/dev/null || true
           echo "HOME=$RUNNER_TEMP/new-user" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/new-user"
