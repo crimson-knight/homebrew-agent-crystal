@@ -5,7 +5,7 @@ tests, and installer-script round trip. The added step uses that same installati
 to exercise the exact public Memory Budget source candidate on macOS and Linux.
 
 `sdk_source_lock.json` binds public SDK commit
-`27ca5a2788b112ae34d4594f5d02c3f78131de5e`, its codeload archive,
+`9ec1e7c8489f978b438561560be5d8cd5ea04715`, its codeload archive,
 all 141 Git blobs and modes, the accepted Alpha formula, its exact source archive and version,
 and the complete source-derived standard-library digest. The 22 standard-library
 directory aliases carry their own exact target roster.

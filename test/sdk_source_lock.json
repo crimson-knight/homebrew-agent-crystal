@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "sdk": {
-    "commit": "27ca5a2788b112ae34d4594f5d02c3f78131de5e",
-    "url": "https://codeload.github.com/amberframework/memory_budget/tar.gz/27ca5a2788b112ae34d4594f5d02c3f78131de5e",
-    "archive_sha256": "7e02d2a7a6b86b18ce13abe9509f26bf5747a26b04758940b67797c64fe7163b",
-    "archive_bytes": 8372035,
+    "commit": "9ec1e7c8489f978b438561560be5d8cd5ea04715",
+    "url": "https://codeload.github.com/amberframework/memory_budget/tar.gz/9ec1e7c8489f978b438561560be5d8cd5ea04715",
+    "archive_sha256": "540125ef44a7c41afe05039a01cda0369fa1ad352e1cab8281977f388db5ab5a",
+    "archive_bytes": 8372126,
     "files": [
       {
         "file": ".github/workflows/docs.yml",
@@ -44,9 +44,9 @@
       {
         "file": "CHANGELOG.md",
         "mode": "100644",
-        "git_blob": "bd74326cc888e9fcfff1cbab3f913e2ec8ac77b2",
-        "bytes": 2213,
-        "sha256": "2eae17d8469963e8d4a57ab9707c9e5fedd955a358c3ad3aaedea8e874232c4d"
+        "git_blob": "39c67c89297c2fdfb21fa0e3b852cf44a8413b67",
+        "bytes": 2413,
+        "sha256": "10634b451ea53d0c8aae006a3bc621dd3051500a0e4d116372650b50ba87583a"
       },
       {
         "file": "LICENSE",
@@ -65,9 +65,9 @@
       {
         "file": "PACKAGE_PINS.json",
         "mode": "100644",
-        "git_blob": "d5956a103d2464ae7821618c60dbf911f68e056f",
+        "git_blob": "7c1d03fe2286aa82be98c757730565a2509d1dcb",
         "bytes": 10171,
-        "sha256": "14144497d4e060a837dde04aaba07edc1bd1b67ed40c5d4e4a47608afe8bf066"
+        "sha256": "b301e4923b1ba8edf5e772e1f6c6fec0ab6c93000703bd158ed2eceb99d9dbf2"
       },
       {
         "file": "README.md",
@@ -205,9 +205,9 @@
       {
         "file": "runtime_overlay/fiber.cr",
         "mode": "100644",
-        "git_blob": "1675bb0135bd47c69dfee060a52a862effc123d3",
-        "bytes": 12527,
-        "sha256": "4b1dad11bee1ef9af8c6df184d3c36bb6df14119b6876b7c044f0a7bf4a03402"
+        "git_blob": "d85d61fcc21a29f0c61d6cd6f69ac972d8b0bbff",
+        "bytes": 11975,
+        "sha256": "325ae4c3c02b97e24d56fd7ed67fa1be5154d3187b1b33fc3bbb5fcd89056542"
       },
       {
         "file": "runtime_overlay/fiber/allocation_tally.cr",
@@ -219,16 +219,16 @@
       {
         "file": "runtime_overlay/gc/boehm.cr",
         "mode": "100644",
-        "git_blob": "45cdaa2fae04f43c30a9b029bf0367e95e7eb948",
-        "bytes": 20468,
-        "sha256": "6d84360c39591415c76eda71affea5ef9bc8d287ba79e5b9d3eef1a456b09a29"
+        "git_blob": "2782c70266f812bfdd6e2f3179ef30f58345da84",
+        "bytes": 21284,
+        "sha256": "79ef0dfb423cdadd402df247fb2a7e0f78074f9bc8fc51fd211e510e5fcec586"
       },
       {
         "file": "runtime_overlay/manifest.json",
         "mode": "100644",
-        "git_blob": "0ff0ad72c858be0fcd1df34479bb0cc971134e5d",
+        "git_blob": "568174ca7091c2539c75cdb79361733e10cef92e",
         "bytes": 653,
-        "sha256": "850c5f45509980fb2e1de441ef9cd293c5f0607a08e689d4fc5ab7982bd49afc"
+        "sha256": "0aed7f74df5dbef0cc97ade2931e476064232ff5c0f371b585694b7b892decca"
       },
       {
         "file": "scripts/budget.rb",
