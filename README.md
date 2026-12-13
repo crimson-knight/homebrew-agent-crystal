@@ -22,11 +22,24 @@
 ## Install
 
 ```bash
+brew tap crimson-knight/agent-crystal
+brew trust --formula crimson-knight/agent-crystal/agent-crystal
 brew install crimson-knight/agent-crystal/agent-crystal
 crystal-alpha --version
 ```
 
-Using the full formula name tells Homebrew to trust just this formula. It installs three commands:
+Homebrew 6 and later load a formula from a tap outside Homebrew only after you
+trust it. `brew trust --formula` trusts just this formula, not the rest of the
+tap. (A `brew install` of the full formula name also trusts that one formula on
+its own, so `brew install crimson-knight/agent-crystal/agent-crystal` alone
+works too.)
+
+A formula from another tap that depends on `agent-crystal`, such as Amber's
+`amberframework/amber_cli/amber_cli`, needs this tap tapped and this formula
+trusted first: Homebrew neither taps nor trusts a dependency's tap for you.
+Amber's install guide lists the full sequence.
+
+The formula installs three commands:
 
 - `acrystal`
 - `agent-crystal`
@@ -50,10 +63,10 @@ All three commands use the same compiler backend and standard library.
 set -euo pipefail
 curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
   --connect-timeout 15 --max-time 120 --max-filesize 1048576 \
-  https://raw.githubusercontent.com/crimson-knight/homebrew-agent-crystal/22cb077900945471d7281b8f3f60633bc9ebf08e/install.sh \
+  https://raw.githubusercontent.com/crimson-knight/homebrew-agent-crystal/4e6355fba9985cec374b89303c75b997b763957a/install.sh \
   --output install-agent-crystal.sh
 printf '%s  %s\n' \
-  970e0e1c0d72cd9c3041220662d65d391edcac42eed7acb7849a7704817c9dcb \
+  a8cfde9fa53e46198d4df1ed09bf6e6ba0b2c28a9b5d4a7eb93b8076bf2db55c \
   install-agent-crystal.sh | shasum -a 256 --check
 AGENT_CRYSTAL_FORMULA=crimson-knight/agent-crystal/agent-crystal bash install-agent-crystal.sh
 )
@@ -64,8 +77,9 @@ before execution. The installer uses existing Homebrew when available. When
 Homebrew is needed, it downloads the official bootstrap at commit
 `be041513824fd2666a0e93cf5c3b0ca3bb0eb4b6` and requires SHA-256
 `5f333bbe53bc490e51e7ccb1df8779b3dd6ee73a1a7379efda216edb08ccb148`
-before running that file. The installer adds the tap, then uses the full formula
-name supplied by `AGENT_CRYSTAL_FORMULA` to install the compiler.
+before running that file. The installer adds the tap, trusts the formula by its
+full name (`AGENT_CRYSTAL_FORMULA`, or the tap plus `agent-crystal`), then
+installs it.
 
 Installation verifies all three commands and compiles and runs an expression
 through `crystal-alpha`. CI exercises the formula and repository installer on
