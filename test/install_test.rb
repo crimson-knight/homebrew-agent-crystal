@@ -319,7 +319,19 @@ FIXTURE
       outcomes << run_case(temporary, "custom_tap_other_tap_formula_refusal", installer, custom_tap: true, formula: "other/tap/fixture-alpha") do |result, events, _details, _tap|
         require_condition(result[:exit_status] != 0 && result[:stderr].include?("error: AGENT_CRYSTAL_FORMULA other/tap/fixture-alpha is not in tap fixture/alpha, which the local checkout is registered as"),
                           "Another tap's formula with a local checkout must be refused with its exact message")
-        require_condition(events.none? { |row| row["command"] == "brew" && %w(tap trust install).include?(row["arguments"].first) }, "Refusal must precede tap, trust and install")
+        require_condition(events.none? { |row| row["command"] == "brew" }, "Refusal must precede every Homebrew command")
+      end
+      outcomes << run_case(temporary, "missing_homebrew_other_tap_formula_refusal", installer, missing_brew: true, custom_tap: true, formula: "other/tap/fixture-alpha") do |result, events, details, _tap|
+        require_condition(result[:exit_status] != 0 && result[:stderr].include?("error: AGENT_CRYSTAL_FORMULA other/tap/fixture-alpha is not in tap fixture/alpha, which the local checkout is registered as"),
+                          "Without Homebrew, another tap's formula must be refused with its exact message")
+        require_condition(events.none? { |row| %w(curl shasum brew).include?(row["command"]) } && !details[:bootstrap_fixture_executed],
+                          "Refusal must precede the bootstrap download, its checksum and every Homebrew command")
+      end
+      outcomes << run_case(temporary, "custom_tap_trust_failure_before_install", installer, custom_tap: true, trust_exit: "23") do |result, events, _details, tap|
+        require_condition(result[:exit_status] == 23, "Local-checkout trust failure must propagate its actual exit")
+        require_condition(events.any? { |row| row["command"] == "brew" && row["arguments"] == ["tap", "--custom-remote", "fixture/alpha", tap] }, "Local checkout must be tapped first")
+        require_condition(events.any? { |row| row["command"] == "brew" && row["arguments"] == ["trust", "--formula", QUALIFIED_FORMULA] }, "Local trust must name the qualified formula")
+        require_condition(events.none? { |row| row["command"] == "brew" && row["arguments"].first == "install" }, "Failed local trust must stop before formula install")
       end
       outcomes << run_case(temporary, "download_failure_cleanup", installer, missing_brew: true, download_exit: "22") do |result, events, details, _tap|
         require_condition(result[:exit_status] == 22, "Download failure must propagate")
@@ -345,7 +357,7 @@ FIXTURE
       end
     end
     require_condition(Digest::SHA256.file(path).hexdigest == source_hash, "Original installer source changed during behavioral tests")
-    require_condition(outcomes.length == 15, "Complete installer behavioral roster required")
+    require_condition(outcomes.length == 17, "Complete installer behavioral roster required")
     outcomes.each { |row| row[:passed] = true }
     report = {
       passed: true, scope: "Whole-script private-command behavioral fixtures; official Homebrew bootstrap execution and public/clean-device installation remain separate gates",

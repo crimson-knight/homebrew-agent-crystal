@@ -63,7 +63,12 @@ jobs:
             echo "::error::an empty trust store loaded agent-crystal by its short name"
             exit 1
           fi
-          grep -F "Refusing to load formula crimson-knight/agent-crystal/agent-crystal from untrusted tap" <<<"$output"
+          if ! grep -Fq "Refusing to load formula crimson-knight/agent-crystal/agent-crystal from untrusted tap" <<<"$output"; then
+            printf '%s\n' "$output"
+            echo "::error::the short name failed for a reason other than trust"
+            exit 1
+          fi
+          echo "refused as expected: the short name needs trust"
           brew untap crimson-knight/agent-crystal
 
       - name: Extract the README install block
@@ -72,6 +77,12 @@ jobs:
             text = File.read("README.md")
             section = text[/^## Install\n(.*?)^## /m, 1] or abort "README has no Install section"
             block = section[/^```bash\n(.*?)^```/m, 1] or abort "Install section has no bash block"
+            wanted = ["brew tap crimson-knight/agent-crystal",
+                      "brew trust --formula crimson-knight/agent-crystal/agent-crystal",
+                      "brew install crimson-knight/agent-crystal/agent-crystal"]
+            lines = block.lines.map(&:strip)
+            positions = wanted.map { |line| lines.index(line) or abort "Install block lacks: #{line}" }
+            abort "Install block must tap, then trust, then install" unless positions == positions.sort
             File.write(File.join(ENV.fetch("RUNNER_TEMP"), "readme-install.sh"), "set -euxo pipefail\n" + block)
           '
           cat "$RUNNER_TEMP/readme-install.sh"

@@ -92,14 +92,21 @@ qualified_formula() {
   fi
 }
 
+# A local checkout is registered as AGENT_CRYSTAL_TAP, so the formula must come
+# from that tap; another tap's formula would bypass the checkout. Checked before
+# Homebrew is installed or run.
+validate_local_formula() {
+  [[ -z "${AGENT_CRYSTAL_FORMULA_PATH}" ]] && return 0
+  local formula
+  formula="$(qualified_formula)"
+  [[ "${formula%/*}" == "${AGENT_CRYSTAL_TAP}" ]] ||
+    die "AGENT_CRYSTAL_FORMULA ${formula} is not in tap ${AGENT_CRYSTAL_TAP}, which the local checkout is registered as"
+}
+
 install_formula() {
   local formula
   formula="$(qualified_formula)"
   if [[ -n "${AGENT_CRYSTAL_FORMULA_PATH}" ]]; then
-    # A local checkout is registered as AGENT_CRYSTAL_TAP, so the formula must
-    # come from that tap; another tap's formula would bypass the checkout.
-    [[ "${formula%/*}" == "${AGENT_CRYSTAL_TAP}" ]] ||
-      die "AGENT_CRYSTAL_FORMULA ${formula} is not in tap ${AGENT_CRYSTAL_TAP}, which the local checkout is registered as"
     # Newer Homebrew refuses to install a formula from a bare file path
     # ("Homebrew requires formulae to be in a tap"), so register the
     # checkout containing the formula as the tap and install through it.
@@ -138,6 +145,7 @@ verify_install() {
 }
 
 main() {
+  validate_local_formula
   ensure_homebrew
   ensure_brew_shellenv
   install_formula
