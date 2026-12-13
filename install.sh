@@ -94,7 +94,8 @@ qualified_formula() {
 
 # Homebrew names a formula either by its bare name or as user/repository/formula
 # with three nonempty parts. Anything else is refused before Homebrew is
-# installed or run. A local checkout is registered as AGENT_CRYSTAL_TAP, so its
+# installed or run. AGENT_CRYSTAL_TAP is always tapped and qualifies a bare
+# name, so it is held to the same user/repository rules first. A local checkout is registered as AGENT_CRYSTAL_TAP, so its
 # formula must come from that tap; another tap's formula would bypass it.
 # Homebrew 7.0.20's grammar: a tap component is [\w.-]+ and a formula name is
 # [\w+\-.@]+ (tap_constants.rb, package_constants.rb). Letters are spelled out
@@ -103,6 +104,14 @@ qualified_formula() {
 readonly NAME_LETTERS="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
 readonly TAP_COMPONENT_PATTERN="[${NAME_LETTERS}.-]+"
 readonly FORMULA_NAME_PATTERN="[${NAME_LETTERS}+.@-]+"
+
+validate_tap() {
+  local tap_pattern="^${TAP_COMPONENT_PATTERN}/${TAP_COMPONENT_PATTERN}$"
+  [[ "${AGENT_CRYSTAL_TAP}" =~ ${tap_pattern} ]] ||
+    die "AGENT_CRYSTAL_TAP ${AGENT_CRYSTAL_TAP} must be user/repository"
+  case "${AGENT_CRYSTAL_TAP%%/*}" in .|..) die "AGENT_CRYSTAL_TAP ${AGENT_CRYSTAL_TAP} must not use . or .. as its user or repository" ;; esac
+  case "${AGENT_CRYSTAL_TAP#*/}" in .|..) die "AGENT_CRYSTAL_TAP ${AGENT_CRYSTAL_TAP} must not use . or .. as its user or repository" ;; esac
+}
 
 validate_formula() {
   local bare_pattern="^${FORMULA_NAME_PATTERN}$"
@@ -166,6 +175,7 @@ verify_install() {
 }
 
 main() {
+  validate_tap
   validate_formula
   ensure_homebrew
   ensure_brew_shellenv

@@ -188,7 +188,7 @@ FIXTURE
     File.write(formula, "# Private formula path fixture\n")
     environment = {
       "HOME" => home, "PATH" => commands, "TMPDIR" => temporary, "LC_ALL" => "C", "TZ" => "UTC",
-      "AGENT_CRYSTAL_TAP" => "fixture/alpha", "AGENT_CRYSTAL_FORMULA" => options.fetch(:formula, "fixture-alpha"),
+      "AGENT_CRYSTAL_TAP" => options.fetch(:tap, "fixture/alpha"), "AGENT_CRYSTAL_FORMULA" => options.fetch(:formula, "fixture-alpha"),
       "AGENT_CRYSTAL_FORMULA_PATH" => options[:custom_tap] ? formula : "",
       "FIXTURE_TRACE" => File.join(directory, "trace.jsonl"), "FIXTURE_BIN" => commands,
       "FIXTURE_BREW_PREFIX" => prefix, "FIXTURE_WRAPPER_PREFIX" => wrapper_prefix,
@@ -202,6 +202,7 @@ FIXTURE
       "FIXTURE_BOOTSTRAP_EXIT" => options.fetch(:bootstrap_exit, "0")
     }
     environment.delete("AGENT_CRYSTAL_FORMULA") if options[:formula] == :absent
+    environment.delete("AGENT_CRYSTAL_TAP") if options[:tap] == :absent
     result = execute(environment, script, directory)
     events = File.exist?(environment["FIXTURE_TRACE"]) ? File.readlines(environment["FIXTURE_TRACE"]).map { |line| JSON.parse(line) } : []
     marker = environment["FIXTURE_BOOTSTRAP_MARKER"]
@@ -381,6 +382,31 @@ FIXTURE
       outcomes << run_case(temporary, "formula_dotted_components_accepted", installer, formula: ".../.alpha/fixture-alpha") do |result, events, _details, _tap|
         expect_success(result, events, ".../.alpha/fixture-alpha")
       end
+      [["tap_absent_default_success", :absent], ["tap_empty_default_success", ""]].each do |name, tap_value|
+        outcomes << run_case(temporary, name, installer, tap: tap_value, formula: :absent) do |result, events, _details, _tap|
+          expect_success(result, events, "crimson-knight/agent-crystal/agent-crystal")
+          require_condition(events.any? { |row| row["command"] == "brew" && row["arguments"] == ["tap", "crimson-knight/agent-crystal"] }, "The default tap must be the published crimson-knight/agent-crystal")
+        end
+      end
+      [["tap_one_character_components_success", "a/b", "a/b/fixture-alpha"], ["tap_dotted_components_success", ".../.alpha", ".../.alpha/fixture-alpha"]].each do |name, tap_value, qualified|
+        outcomes << run_case(temporary, name, installer, tap: tap_value) do |result, events, _details, _tap|
+          expect_success(result, events, qualified)
+          require_condition(events.any? { |row| row["command"] == "brew" && row["arguments"] == ["tap", tap_value] }, "A valid custom tap must be tapped as given")
+        end
+      end
+      [["tap_missing_component_refusal", "fixture", "must be user/repository"],
+       ["tap_extra_component_refusal", "fixture/alpha/extra", "must be user/repository"],
+       ["tap_empty_user_refusal", "/alpha", "must be user/repository"],
+       ["tap_whitespace_refusal", "fixture/al pha", "must be user/repository"],
+       ["tap_dot_user_refusal", "./alpha", "must not use . or .. as its user or repository"],
+       ["tap_dot_dot_repository_refusal", "fixture/..", "must not use . or .. as its user or repository"]].each do |name, tap_value, message|
+        outcomes << run_case(temporary, name, installer, missing_brew: true, tap: tap_value) do |result, events, details, _tap|
+          require_condition(result[:exit_status] != 0 && result[:stderr].include?("error: AGENT_CRYSTAL_TAP #{tap_value} #{message}"),
+                            "A malformed tap must be refused with its exact message")
+          require_condition(events.none? { |row| %w(curl shasum brew).include?(row["command"]) } && !details[:bootstrap_fixture_executed],
+                            "A malformed tap must be refused before the bootstrap download, its checksum and every Homebrew command")
+        end
+      end
       outcomes << run_case(temporary, "formula_at_plus_punctuation_accepted", installer, formula: "fixture/alpha/fixture-alpha@1.2+x") do |result, events, _details, _tap|
         expect_success(result, events, "fixture/alpha/fixture-alpha@1.2+x")
       end
@@ -408,7 +434,7 @@ FIXTURE
       end
     end
     require_condition(Digest::SHA256.file(path).hexdigest == source_hash, "Original installer source changed during behavioral tests")
-    require_condition(outcomes.length == 30, "Complete installer behavioral roster required")
+    require_condition(outcomes.length == 40, "Complete installer behavioral roster required")
     outcomes.each { |row| row[:passed] = true }
     report = {
       passed: true, scope: "Whole-script private-command behavioral fixtures; official Homebrew bootstrap execution and public/clean-device installation remain separate gates",
