@@ -14,7 +14,9 @@ cat > "${work}/bin/curl" <<'CURL'
 output="" urls=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --output) output="$2"; shift 2 ;;
+    --output)
+      if [[ $# -lt 2 ]]; then echo "curl: option --output: requires parameter" >&2; exit 2; fi
+      output="$2"; shift 2 ;;
     https://*) urls=$((urls + 1)); shift ;;
     *) shift ;;
   esac
@@ -41,13 +43,13 @@ readme_with() {
   ' "${root}/README.md" "$2" "$3" "${work}/$1.md"
 }
 
-# check NAME SERVED_FILE EXPECTED_EXIT EXPECTED_LAST_LINE
+# check NAME SERVED_FILE EXPECTED_EXIT_STATUS EXPECTED_LAST_LINE
 check() {
   cases=$((cases + 1))
   local output status=0
   output="$(PATH="${work}/bin:${PATH}" FAKE_CURL_SOURCE="$2" bash "${checker}" "${work}/$1.md" "${root}/install.sh" 2>&1)" || status=$?
   local last="${output##*$'\n'}"
-  if { [[ "$3" == 0 && "${status}" -eq 0 ]] || [[ "$3" != 0 && "${status}" -ne 0 ]]; } && [[ "${last}" == "$4" ]]; then
+  if [[ "${status}" -eq "$3" && "${last}" == "$4" ]]; then
     echo "ok   $1"
   else
     echo "FAIL $1: expected exit $3 ending \"$4\", got exit ${status}: ${output}"
@@ -66,10 +68,18 @@ check wrong_digest "${root}/install.sh" 1 "shasum: WARNING: 1 computed checksum 
 
 url_line="$(grep -E '^  https://raw\.githubusercontent\.com/crimson-knight/homebrew-agent-crystal/[0-9a-f]{40}/install\.sh \\$' "${root}/README.md")"
 readme_with commented_url "${url_line}" "  # ${url_line# }"
-check commented_url "${root}/install.sh" 1 "curl: no URL specified"
+check commented_url "${root}/install.sh" 2 "curl: no URL specified"
+
+readme_with output_missing "  --output install-agent-crystal.sh" "  --output"
+check output_missing "${root}/install.sh" 2 "curl: option --output: requires parameter"
 
 readme_with no_run_line "AGENT_CRYSTAL_FORMULA=crimson-knight/agent-crystal/agent-crystal bash install-agent-crystal.sh" "bash install-agent-crystal.sh"
 check no_run_line "${root}/install.sh" 1 "error: the installer block must run the downloaded installer exactly once as: AGENT_CRYSTAL_FORMULA=crimson-knight/agent-crystal/agent-crystal bash install-agent-crystal.sh"
+
+run_line="AGENT_CRYSTAL_FORMULA=crimson-knight/agent-crystal/agent-crystal bash install-agent-crystal.sh"
+readme_with duplicate_run_line "${run_line}" "${run_line}
+${run_line}"
+check duplicate_run_line "${root}/install.sh" 1 "error: the installer block must run the downloaded installer exactly once as: ${run_line}"
 
 sed 's/^## Checksum-verified installer$/## Installer/' "${root}/README.md" > "${work}/no_section.md"
 check no_section "${root}/install.sh" 1 "error: README has no Checksum-verified installer section"
