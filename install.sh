@@ -98,7 +98,8 @@ qualified_formula() {
 # formula must come from that tap; another tap's formula would bypass it.
 # Homebrew 7.0.20's grammar: a tap component is [\w.-]+ and a formula name is
 # [\w+\-.@]+ (tap_constants.rb, package_constants.rb). Letters are spelled out
-# so the match is the same in every locale.
+# so the match is the same in every locale. Homebrew also refuses "." and ".."
+# as the user or repository (Tap.with_formula_name in tap.rb).
 readonly NAME_LETTERS="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
 readonly TAP_COMPONENT_PATTERN="[${NAME_LETTERS}.-]+"
 readonly FORMULA_NAME_PATTERN="[${NAME_LETTERS}+.@-]+"
@@ -108,6 +109,13 @@ validate_formula() {
   local qualified_pattern="^${TAP_COMPONENT_PATTERN}/${TAP_COMPONENT_PATTERN}/${FORMULA_NAME_PATTERN}$"
   if [[ ! "${AGENT_CRYSTAL_FORMULA}" =~ ${bare_pattern} && ! "${AGENT_CRYSTAL_FORMULA}" =~ ${qualified_pattern} ]]; then
     die "AGENT_CRYSTAL_FORMULA ${AGENT_CRYSTAL_FORMULA} must be a formula name or user/repository/formula"
+  fi
+  if [[ "${AGENT_CRYSTAL_FORMULA}" == */* ]]; then
+    local user="${AGENT_CRYSTAL_FORMULA%%/*}" repository
+    repository="${AGENT_CRYSTAL_FORMULA#*/}"
+    repository="${repository%%/*}"
+    case "${user}" in .|..) die "AGENT_CRYSTAL_FORMULA ${AGENT_CRYSTAL_FORMULA} must not use . or .. as its user or repository" ;; esac
+    case "${repository}" in .|..) die "AGENT_CRYSTAL_FORMULA ${AGENT_CRYSTAL_FORMULA} must not use . or .. as its user or repository" ;; esac
   fi
   [[ -z "${AGENT_CRYSTAL_FORMULA_PATH}" ]] && return 0
   local formula
