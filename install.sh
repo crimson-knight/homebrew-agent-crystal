@@ -185,7 +185,7 @@ install_formula() {
     log "Trusting ${formula}"
     brew trust --formula "${formula}"
     log "Installing ${formula} from local tap"
-    brew install --build-from-source "${formula}"
+    brew install --build-from-source --formula "${formula}"
     return 0
   fi
 
@@ -196,7 +196,7 @@ install_formula() {
   brew trust --formula "${formula}"
 
   log "Installing ${formula}"
-  brew install "${formula}"
+  brew install --formula "${formula}"
 }
 
 verify_install() {
