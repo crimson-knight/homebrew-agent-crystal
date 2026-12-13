@@ -356,6 +356,20 @@ FIXTURE
                             "A formula name with whitespace must be refused before the bootstrap download, its checksum and every Homebrew command")
         end
       end
+      outcomes << run_case(temporary, "formula_one_character_bare_accepted", installer, formula: "a") do |result, events, _details, _tap|
+        expect_success(result, events, "fixture/alpha/a")
+      end
+      outcomes << run_case(temporary, "formula_one_character_components_accepted", installer, formula: "a/b/c") do |result, events, _details, _tap|
+        expect_success(result, events, "a/b/c")
+      end
+      [["formula_empty_user_refusal", "/b/c"], ["formula_empty_repository_refusal", "a//c"]].each do |name, formula|
+        outcomes << run_case(temporary, name, installer, missing_brew: true, formula: formula) do |result, events, details, _tap|
+          require_condition(result[:exit_status] != 0 && result[:stderr].include?("error: AGENT_CRYSTAL_FORMULA #{formula} must be a formula name or user/repository/formula"),
+                            "An empty tap component must be refused with its exact message")
+          require_condition(events.none? { |row| %w(curl shasum brew).include?(row["command"]) } && !details[:bootstrap_fixture_executed],
+                            "An empty tap component must be refused before the bootstrap download, its checksum and every Homebrew command")
+        end
+      end
       outcomes << run_case(temporary, "formula_at_plus_punctuation_accepted", installer, formula: "fixture/alpha/fixture-alpha@1.2+x") do |result, events, _details, _tap|
         expect_success(result, events, "fixture/alpha/fixture-alpha@1.2+x")
       end
@@ -383,7 +397,7 @@ FIXTURE
       end
     end
     require_condition(Digest::SHA256.file(path).hexdigest == source_hash, "Original installer source changed during behavioral tests")
-    require_condition(outcomes.length == 23, "Complete installer behavioral roster required")
+    require_condition(outcomes.length == 27, "Complete installer behavioral roster required")
     outcomes.each { |row| row[:passed] = true }
     report = {
       passed: true, scope: "Whole-script private-command behavioral fixtures; official Homebrew bootstrap execution and public/clean-device installation remain separate gates",
