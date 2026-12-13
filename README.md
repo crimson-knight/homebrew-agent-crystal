@@ -81,17 +81,47 @@ x86_64, so installing takes seconds. Each bottle is an asset of the tap release
 `bottle do` block. Other platforms, and `--build-from-source`, build the compiler
 from the hash-pinned release tarball.
 
-Every version ships with bottles. After the formula moves to a new version
-(autobump starts this itself):
+Every version ships with bottles. Run the workflow twice, once to publish
+the files and once to verify the reviewed formula. Both runs use the commit
+on `main` at dispatch.
 
-```bash
-gh workflow run bottles.yml -R crimson-knight/homebrew-agent-crystal --ref main
-```
+1. Start with the merged version or revision change and its old bottle block
+   removed. If autobump has already started this run, follow that run.
 
-The workflow builds and tests a bottle on each platform, checks each file against
-the SHA-256 `brew bottle` recorded, publishes the release assets, writes the
-`bottle do` block, and then installs from the tap on each platform and requires
-that Homebrew poured the bottle.
+   ```bash
+   gh workflow run bottles.yml -R crimson-knight/homebrew-agent-crystal --ref main
+   ```
+
+2. Wait for all three builds and publication to pass. The workflow checks
+   the files against the SHA-256 values from `brew bottle` and saves the
+   formula change in the `bottle-pins` artifact. Download that run's artifact
+   in a clean checkout on a new branch from the same commit. Set `RUN_ID` to
+   the publishing run's numeric ID.
+
+   ```bash
+   pins=$(mktemp -d)
+   gh run download "$RUN_ID" -n bottle-pins -D "$pins"
+   git apply --check "$pins/bottles.patch" && git apply "$pins/bottles.patch"
+   git diff -- Formula/agent-crystal.rb
+   ```
+
+3. Compare the three pins with the downloaded release assets. Commit only
+   the reviewed bottle block. Keep this subject so downstream sync can find
+   the release. Push the branch and open a pull request.
+
+   ```bash
+   git add Formula/agent-crystal.rb
+   git commit -m "$(cat "$pins/bottles/release_tag.txt"): bottles for $(cat "$pins/bottles/bottle_tags.txt")"
+   git push
+   ```
+
+4. After review, green checks and merge, dispatch the same workflow again
+   on `main`. With the bottle pins present it runs `verify-bottles.yml` on
+   that commit. Each platform must pour its published bottle and pass the
+   formula and CPU checks before downstream work starts. If verification
+   fails, compare the exact asset and pin, correct the cause through review,
+   and repeat verification. A new build of a published package needs a new
+   revision so the published files stay unchanged.
 
 The SDK checks pin the formula without its `bottle do` block, so publishing
 bottles keeps every reviewed pin. After any other edit to the formula or to a
@@ -125,8 +155,8 @@ when this formula moves. In order:
 2. Move `Formula/agent-crystal.rb` and `test/sdk_source_lock.json` to it, run
    `ruby scripts/repin_formula.rb`, and merge the pull request once Formula CI is
    green on both platforms.
-3. Publish the bottles (`gh workflow run bottles.yml ...`, above) and wait for
-   verify-bottles.yml to pass.
+3. Follow [Prebuilt bottles](#prebuilt-bottles) to publish, review and merge
+   the bottle pins. Run the workflow again and wait for all three pours to pass.
    Both workflows run `scripts/check_keg_cpu_floor.rb` on each keg: every binary,
    the post-install ECR seed included, must hold only instructions the oldest CPU
    of its platform runs (core2 on x86_64, Armv8.0-A on arm64 Linux, the M1 core on
