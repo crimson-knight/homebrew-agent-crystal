@@ -55,7 +55,7 @@ curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
 printf '%s  %s\n' \
   970e0e1c0d72cd9c3041220662d65d391edcac42eed7acb7849a7704817c9dcb \
   install-agent-crystal.sh | shasum -a 256 --check
-bash install-agent-crystal.sh
+AGENT_CRYSTAL_FORMULA=crimson-knight/agent-crystal/agent-crystal bash install-agent-crystal.sh
 )
 ```
 
@@ -64,7 +64,8 @@ before execution. The installer uses existing Homebrew when available. When
 Homebrew is needed, it downloads the official bootstrap at commit
 `be041513824fd2666a0e93cf5c3b0ca3bb0eb4b6` and requires SHA-256
 `5f333bbe53bc490e51e7ccb1df8779b3dd6ee73a1a7379efda216edb08ccb148`
-before running that file. It then installs the `crimson-knight/agent-crystal` tap.
+before running that file. The installer adds the tap, then uses the full formula
+name supplied by `AGENT_CRYSTAL_FORMULA` to install the compiler.
 
 Installation verifies all three commands and compiles and runs an expression
 through `crystal-alpha`. CI exercises the formula and repository installer on
