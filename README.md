@@ -22,11 +22,28 @@
 ## Install
 
 ```bash
+brew tap crimson-knight/agent-crystal
+brew trust --formula crimson-knight/agent-crystal/agent-crystal
 brew install crimson-knight/agent-crystal/agent-crystal
 crystal-alpha --version
 ```
 
-Using the full formula name tells Homebrew to trust just this formula. It installs three commands:
+Homebrew 6 and later load a formula from a tap outside Homebrew only after you
+trust it. `brew trust --formula` trusts just this formula, not the rest of the
+tap. (A `brew install` of the full formula name also trusts that one formula on
+its own, so `brew install crimson-knight/agent-crystal/agent-crystal` alone
+works too.)
+
+Homebrew has had `brew trust --formula` since 5.1.15, and 6.0.0 made trusting a
+formula from another tap a requirement. If your Homebrew does not know
+`brew trust`, run `brew update` first.
+
+A formula from another tap that depends on `agent-crystal`, such as Amber's
+`amberframework/amber_cli/amber_cli`, needs this tap tapped and this formula
+trusted first: Homebrew neither taps nor trusts a dependency's tap for you.
+Amber's install guide lists the full sequence.
+
+The formula installs three commands:
 
 - `acrystal`
 - `agent-crystal`
@@ -50,10 +67,10 @@ All three commands use the same compiler backend and standard library.
 set -euo pipefail
 curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
   --connect-timeout 15 --max-time 120 --max-filesize 1048576 \
-  https://raw.githubusercontent.com/crimson-knight/homebrew-agent-crystal/22cb077900945471d7281b8f3f60633bc9ebf08e/install.sh \
+  https://raw.githubusercontent.com/crimson-knight/homebrew-agent-crystal/9eb6ab38645617ab5a5de6e82dea8fdf4118abda/install.sh \
   --output install-agent-crystal.sh
 printf '%s  %s\n' \
-  970e0e1c0d72cd9c3041220662d65d391edcac42eed7acb7849a7704817c9dcb \
+  58ab38225259b122e59159cb71179d436b30fe111af21953674b0412880db692 \
   install-agent-crystal.sh | shasum -a 256 --check
 AGENT_CRYSTAL_FORMULA=crimson-knight/agent-crystal/agent-crystal bash install-agent-crystal.sh
 )
@@ -64,8 +81,12 @@ before execution. The installer uses existing Homebrew when available. When
 Homebrew is needed, it downloads the official bootstrap at commit
 `be041513824fd2666a0e93cf5c3b0ca3bb0eb4b6` and requires SHA-256
 `5f333bbe53bc490e51e7ccb1df8779b3dd6ee73a1a7379efda216edb08ccb148`
-before running that file. The installer adds the tap, then uses the full formula
-name supplied by `AGENT_CRYSTAL_FORMULA` to install the compiler.
+before running that file. Installing from a local checkout
+(`AGENT_CRYSTAL_FORMULA_PATH`) needs Homebrew 6.0.2 or later, the first release
+that trusts a formula in a custom-remote tap; the installer refuses an older
+Homebrew and tells you to run `brew update`. The installer adds the tap, trusts the formula by its
+full name (`AGENT_CRYSTAL_FORMULA`, or the tap plus `agent-crystal`), then
+installs it.
 
 Installation verifies all three commands and compiles and runs an expression
 through `crystal-alpha`. CI exercises the formula and repository installer on

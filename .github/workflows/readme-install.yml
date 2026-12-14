@@ -1,0 +1,122 @@
+name: README install
+
+# Runs the bash block under "## Install" in README.md, exactly as written,
+# against the published tap on a Homebrew with an empty trust store, so the
+# documented install keeps working for a new user (issue #59). A control first
+# proves the empty trust store refuses the formula by its short name. A second
+# job checks that the README's checksum-verified installer pin downloads this
+# checkout's install.sh.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - README.md
+      - install.sh
+      - test/readme_installer_pin.sh
+      - test/readme_installer_pin_test.sh
+      - .github/workflows/readme-install.yml
+  pull_request:
+    paths:
+      - README.md
+      - install.sh
+      - test/readme_installer_pin.sh
+      - test/readme_installer_pin_test.sh
+      - .github/workflows/readme-install.yml
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+jobs:
+  readme-installer-pin:
+    name: README installer pin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out tap
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Pin parser boundary cases
+        run: bash test/readme_installer_pin_test.sh
+
+      - name: The pinned installer is this checkout's install.sh
+        run: bash test/readme_installer_pin.sh README.md install.sh
+
+  readme-install:
+    name: "${{ matrix.os }} README install"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-26
+          - ubuntu-24.04
+    steps:
+      - name: Check out tap
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Use the runner's own Homebrew
+        # A new user's Homebrew, without this checkout linked in as the tap.
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+            echo "/home/linuxbrew/.linuxbrew/sbin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Start from the published tap and an empty trust store
+        run: |
+          brew --version
+          brew untap crimson-knight/agent-crystal 2>/dev/null || true
+          echo "HOME=$RUNNER_TEMP/new-user" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/new-user"
+          echo "XDG_CONFIG_HOME=" >> "$GITHUB_ENV"
+
+      - name: Control - the short name is refused before trust
+        run: |
+          brew tap crimson-knight/agent-crystal
+          if output=$(brew info agent-crystal 2>&1); then
+            echo "::error::an empty trust store loaded agent-crystal by its short name"
+            exit 1
+          fi
+          if ! grep -Fq "Refusing to load formula crimson-knight/agent-crystal/agent-crystal from untrusted tap" <<<"$output"; then
+            printf '%s\n' "$output"
+            echo "::error::the short name failed for a reason other than trust"
+            exit 1
+          fi
+          echo "refused as expected: the short name needs trust"
+          brew untap crimson-knight/agent-crystal
+
+      - name: Extract the README install block
+        run: |
+          ruby -e '
+            text = File.read("README.md")
+            section = text[/^## Install\n(.*?)^## /m, 1] or abort "README has no Install section"
+            block = section[/^```bash\n(.*?)^```/m, 1] or abort "Install section has no bash block"
+            wanted = ["brew tap crimson-knight/agent-crystal",
+                      "brew trust --formula crimson-knight/agent-crystal/agent-crystal",
+                      "brew install crimson-knight/agent-crystal/agent-crystal"]
+            lines = block.lines.map(&:strip)
+            positions = wanted.map { |line| lines.index(line) or abort "Install block lacks: #{line}" }
+            abort "Install block must tap, then trust, then install" unless positions == positions.sort
+            File.write(File.join(ENV.fetch("RUNNER_TEMP"), "readme-install.sh"), "set -euxo pipefail\n" + block)
+          '
+          cat "$RUNNER_TEMP/readme-install.sh"
+
+      - name: Run the README install block
+        run: bash "$RUNNER_TEMP/readme-install.sh"
+
+      - name: The installed commands run
+        run: |
+          acrystal --version
+          agent-crystal --version
+          test "$(crystal-alpha eval 'puts 40 + 2')" = "42"
+          brew trust --json=v1
