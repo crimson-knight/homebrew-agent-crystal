@@ -1,15 +1,8 @@
 name: Bottles
 
-# Builds prebuilt bottles of the formula's current version on macOS arm64, Linux
-# arm64 and Linux x86_64, publishes them as assets of the tap release
-# agent-crystal-<version>, writes the bottle block (each bottle pinned by sha256)
-# into the formula, and pushes to main, then runs verify-bottles.yml on that commit. The SDK checks pin the formula without its
-# bottle block, so this commit keeps every reviewed pin. A last job installs from the tap on each platform and requires that
-# Homebrew poured the bottle.
-#
-# Run it after every version change of the formula (autobump starts it):
-#   gh workflow run bottles.yml -R crimson-knight/homebrew-agent-crystal --ref main
-
+# Dispatch once to build an unpinned formula and publish its bottles with a
+# reviewable patch. After the patch merges, dispatch again to verify the
+# published bottles at that exact commit. See README, Prebuilt bottles.
 on:
   workflow_dispatch:
 
@@ -25,7 +18,46 @@ env:
   FORMULA: crimson-knight/agent-crystal/agent-crystal
 
 jobs:
+  phase:
+    name: Select the release phase on main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      phase: ${{ steps.select.outputs.phase }}
+    steps:
+      - name: Check out the dispatch commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Build an unpinned version or verify its reviewed bottles
+        id: select
+        run: |
+          ruby <<'RUBY'
+          abort "Dispatch bottles from main" unless ENV["GITHUB_REF"] == "refs/heads/main"
+          path = "Formula/agent-crystal.rb"
+          abort "Missing formula" unless File.file?(path)
+          formula = File.read(path)
+          unless formula.match?(/^  version "[^"]+"$/) && formula.match?(/^  sha256 "[0-9a-f]{64}"$/)
+            abort "Missing formula version or source SHA-256"
+          end
+          phase = "build"
+          if formula.match?(/^\s*bottle\b/)
+            blocks = formula.scan(/^  bottle do\n(.*?)^  end$/m)
+            abort "Malformed bottle block" unless blocks.size == 1 && formula.scan(/^\s*bottle\b/).size == 1
+            block = blocks.first.first
+            tags = block.scan(/^    sha256 (?:cellar: \S+ )?(\w+): +"[0-9a-f]{64}"$/).flatten
+            unless tags.sort == %w[arm64_linux arm64_tahoe x86_64_linux] && block.scan(/^\s*sha256\b/).size == 3
+              abort "Expected one SHA-256 for each supported bottle"
+            end
+            phase = "verify"
+          end
+          File.open(ENV.fetch("GITHUB_OUTPUT"), "a") { |out| out.puts "phase=#{phase}" }
+          RUBY
+
   build:
+    needs: phase
+    if: needs.phase.outputs.phase == 'build'
     name: "${{ matrix.os }} bottle"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -88,19 +120,17 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish bottles and pin them in the formula
+    name: Publish bottles and prepare the formula for review
     needs: build
     runs-on: macos-26
     timeout-minutes: 20
     permissions:
       contents: write
-    outputs:
-      commit: ${{ steps.push.outputs.commit }}
     steps:
       - name: Check out tap
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: main
+          ref: ${{ github.sha }}
 
       - name: Set up Homebrew
         uses: Homebrew/actions/setup-homebrew@4790763c0a3ba4036f72634dc079c4a7dfcd4878
@@ -120,24 +150,6 @@ jobs:
       - name: Check each bottle against its sha256 and name it for upload
         run: ruby scripts/prepare_bottle_assets.rb bottles
 
-      - name: Publish the release assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG=$(cat bottles/release_tag.txt)
-          # The tap checkout is registered with Homebrew, which changes its remotes, so
-          # gh is told the repository.
-          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" bottles/upload/* -R "$GITHUB_REPOSITORY" --clobber
-            # A revision adds its bottles to the version's release; its rows join the notes.
-            gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json body --jq .body > bottles/earlier_notes.md
-            printf "\n" >> bottles/earlier_notes.md
-            cat bottles/release_notes.md >> bottles/earlier_notes.md
-            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file bottles/earlier_notes.md
-          else
-            gh release create "$TAG" bottles/upload/* -R "$GITHUB_REPOSITORY" --title "$TAG bottles" --notes-file bottles/release_notes.md
-          fi
-
       - name: Write the bottle block
         run: |
           brew bottle --merge --write --no-commit bottles/*.bottle.json
@@ -149,24 +161,45 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s test -p 'test_sdk_*.py'
           git diff --stat
 
-      - name: Commit and push
-        id: push
+      - name: Prepare the formula patch for review
+        id: patch
+        run: |
+          git diff -- Formula/agent-crystal.rb > bottles.patch
+          test -s bottles.patch || { echo "Empty bottle patch" >&2; exit 1; }
+
+      - name: Keep the review patch and commit details
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bottle-pins
+          path: |
+            bottles.patch
+            bottles/release_tag.txt
+            bottles/bottle_tags.txt
+          if-no-files-found: error
+
+      - name: Publish the release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/agent-crystal.rb
-          git commit -m "$(cat bottles/release_tag.txt): bottles for $(cat bottles/bottle_tags.txt)"
-          # Registering the checkout as a tap repoints its origin and drops the
-          # credentials checkout stored, so push to GitHub by URL with the job token.
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          TAG=$(cat bottles/release_tag.txt)
+          # The tap checkout is registered with Homebrew, which changes its remotes, so
+          # gh is told the repository.
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" bottles/upload/* -R "$GITHUB_REPOSITORY"
+            # A revision adds its bottles to the version's release; its rows join the notes.
+            gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json body --jq .body > bottles/earlier_notes.md
+            printf "\n" >> bottles/earlier_notes.md
+            cat bottles/release_notes.md >> bottles/earlier_notes.md
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file bottles/earlier_notes.md
+          else
+            gh release create "$TAG" bottles/upload/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG bottles" --notes-file bottles/release_notes.md
+          fi
 
   verify:
-    needs: publish
+    needs: phase
+    if: needs.phase.outputs.phase == 'verify'
     permissions:
       contents: read
     uses: ./.github/workflows/verify-bottles.yml
     with:
-      ref: ${{ needs.publish.outputs.commit }}
+      ref: ${{ github.sha }}
