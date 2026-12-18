@@ -104,6 +104,21 @@ jobs:
           test "$(acrystal eval 'puts 40 + 2')" = "42"
           test "$(crystal-alpha eval 'puts 40 + 2')" = "42"
 
+      # pgo/workload.cr is the PGO training program the macOS build compiles; it and
+      # its tests are byte-identical to compiler_benchmark's copies. Its specs and
+      # command-line boundaries run here with the installed compiler on each platform.
+      - name: Check the PGO workload with the installed compiler
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          export CRYSTAL_CACHE_DIR="$RUNNER_TEMP/workload-cache"
+          export WORKLOAD_COMPILER=crystal-alpha
+          export WORKLOAD_BIN="$RUNNER_TEMP/workload-bin"
+          crystal-alpha tool format --check pgo/workload.cr pgo/spec/workload_spec.cr
+          crystal-alpha spec -Dworkload_spec pgo/spec
+          crystal-alpha build pgo/workload.cr --release --no-debug --release-units 8 -o "$WORKLOAD_BIN"
+          ruby pgo/workload_cli_test.rb -v
+
       - name: Run formula tests
         run: brew test crimson-knight/agent-crystal/agent-crystal
 
@@ -140,7 +155,7 @@ jobs:
           import sys
 
           source = pathlib.Path("test/sdk_cpu_diagnostic.py").resolve()
-          expected = "883c64b3635a5ad0d168afab55740cecc7b38667c8270be7170dc31a21bb712b"
+          expected = "acb6f3f524b0befcf7a81091655cdaa1a3b3e93e8713ea467867f696a6c28afd"
           if hashlib.sha256(source.read_bytes()).hexdigest() != expected:
               raise SystemExit("CPU diagnostic source SHA-256 mismatch")
           provider = pathlib.Path(sys.executable).resolve()
@@ -176,7 +191,7 @@ jobs:
               "--linux-reader", "test/linux_projection_identity.py",
               "--linux-reader-sha256", "aa8d0764cc36fc1be2136d8b6649dc2d44bdbc093e60ab8321e9a1649ff2a6eb",
               "--source-lock", "test/sdk_source_lock.json",
-              "--source-lock-sha256", "97dabc20260c31af8432fad9a8c3df4f6e6304bce0315b9576b6e8bbbc9dbc1d",
+              "--source-lock-sha256", "1139a7d8d8b061c96b6cbc937077b671e58dc05606084a8a7efd6b47d0a51db1",
               "--python-sha256", hashlib.sha256(provider.read_bytes()).hexdigest(),
               "--repository", str(pathlib.Path.cwd()),
               "--output", str(pathlib.Path(os.environ["RUNNER_TEMP"]) / "linux-native-projection")]

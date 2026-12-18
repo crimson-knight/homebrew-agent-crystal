@@ -40,7 +40,7 @@ class AgentCrystal < Formula
   depends_on "pkgconf"
 
   PGO_SPLIT_PARTS = 8
-  PGO_WORKLOAD_SHA256 = "0c71ea5f83fb2cd0ab4fe9408bef12211c2a8290e065e64806351ad9659fb743".freeze
+  PGO_WORKLOAD_SHA256 = "285ff6206ebcd81873ada1d71faa4755860aebf22a683d94fe5392eb8db7a4f0".freeze
 
   resource "boot" do
     boot_version = Version.new("1.20.0-1")
@@ -233,7 +233,7 @@ class AgentCrystal < Formula
       gen_flags = ["-O3", *target_flags, "-fprofile-generate=#{profraw_workload}"]
       build_collector_with_llvm(
         llvm, compiler_gc_heap_block_size, pgo_dir/"gc-pgo-gen",
-        cflags_release: (gen_flags + ["-w", "-DNDEBUG"]).join(" ")
+        cflags_release: gen_flags + ["-w", "-DNDEBUG"]
       )
 
       gen_commands = [
@@ -318,7 +318,7 @@ class AgentCrystal < Formula
       ]
       build_collector_with_llvm(
         llvm, compiler_gc_heap_block_size, pgo_dir/"gc-pgo-opt",
-        cflags_release: (gc_use_flags + ["-w", "-DNDEBUG"]).join(" "),
+        cflags_release: gc_use_flags + ["-w", "-DNDEBUG"],
         run_tests:      true
       )
 
@@ -498,11 +498,11 @@ class AgentCrystal < Formula
     (list_of_library_paths + [(HOMEBREW_PREFIX/"lib").to_s]).uniq.sort
   end
 
-  # The oldest CPU each bottle serves, as an LLVM CPU name: the M1 core on macOS,
-  # Armv8.0-A on arm64 Linux, and the x86-64 baseline on x86_64 Linux, below
+  # The oldest CPU each bottle serves, as an LLVM CPU name: the M1 core on Apple
+  # silicon, Armv8.0-A on arm64 Linux, and the x86-64 baseline on x86_64, below
   # Homebrew's own core2 floor for x86_64 bottles.
   def baseline_cpu
-    return "apple-m1" if OS.mac?
+    return "apple-m1" if OS.mac? && Hardware::CPU.arm?
 
     Hardware::CPU.arm? ? "generic" : "x86-64"
   end
@@ -522,6 +522,15 @@ class AgentCrystal < Formula
 
   def build_collector_with_llvm(llvm, block_size, prefix, cflags_release:, run_tests: false)
     tests_flag = run_tests ? "ON" : "OFF"
+    # CMake pastes a flags variable into each compile command, so a flag holding a
+    # space, quote or backslash (a profile path under a temporary folder with a space
+    # in it) is quoted to stay one argument.
+    cflags_release = cflags_release.map do |flag|
+      next flag unless flag.match?(/[\s"\\]/)
+
+      escaped = flag.gsub("\\") { "\\\\" }.gsub('"') { '\\"' }
+      "\"#{escaped}\""
+    end.join(" ")
     resource("bdw-gc").stage do
       gc_args = %W[
         -Denable_cplusplus=ON
@@ -581,7 +590,9 @@ class AgentCrystal < Formula
           end
           begin
             system(*command)
-          rescue ErrorDuringExecution => e
+          rescue => e
+            # Record any failure (a failed command or a missing tool) so the other
+            # workers drain the queue and every failure is reported together.
             failure_lock.synchronize { failures << "#{command.join(" ")}: #{e.message}" }
           end
         end
@@ -615,33 +626,48 @@ class AgentCrystal < Formula
       require "uuid"
       require "yaml"
 
+      # Training models, storage, routing and pipeline for the pinned PGO workload.
       module PgoWorkload
-        enum Role
+        # Access level stored on every generated model.
+        enum Role : UInt8
           Admin
           Editor
           Viewer
           Guest
         end
 
-        enum Status
+        # Publication state stored on every generated model.
+        enum Status : UInt8
           Draft
           Published
           Archived
         end
 
+        # A point in time as seconds from the Unix epoch plus a sub-second part.
         struct Timestamp
           include JSON::Serializable
           include YAML::Serializable
 
-          getter seconds : Int64
-          getter nanos : Int32
+          # The largest sub-second part, one nanosecond short of a whole second.
+          MAX_NANOS = 999_999_999_u32
 
-          def initialize(@seconds : Int64, @nanos : Int32 = 0)
+          getter seconds : Int64
+          getter nanos : UInt32
+
+          # Raises `ArgumentError` when *nanos* exceeds `MAX_NANOS`.
+          def initialize(@seconds : Int64, @nanos : UInt32 = 0_u32)
+            after_initialize
+          end
+
+          # Applies the same `MAX_NANOS` check to JSON and YAML input.
+          protected def after_initialize : Nil
+            raise ArgumentError.new("Nanoseconds exceed #{MAX_NANOS}") if @nanos > MAX_NANOS
           end
         end
 
+        # The shared interface of every generated model.
         abstract class Entity
-          abstract def entity_id : Int64
+          abstract def entity_id : UInt64
           abstract def summary : String
           abstract def to_row : Array(String)
           abstract def fingerprint : String
@@ -653,9 +679,10 @@ class AgentCrystal < Formula
         macro define_models(*names)
           # The last generated ID adds one offset per model. Keep the limit and the
           # factory on the same roster so adding a model updates the bound too.
-          MAX_SEED = Int64::MAX - {{ names.size }}
+          MAX_SEED = UInt64::MAX - {{ names.size }}
 
-          def self.build_entities_from_seed(seed : Int64) : Array(Entity)
+          # Builds one model per name with IDs from `seed + 1`. Raises `ArgumentError` above `MAX_SEED`.
+          def self.build_entities_from_seed(seed : UInt64) : Array(Entity)
             raise ArgumentError.new("Seed exceeds #{MAX_SEED}") if seed > MAX_SEED
 
             list_of_entities = [] of Entity
@@ -670,7 +697,7 @@ class AgentCrystal < Formula
               include JSON::Serializable
               include YAML::Serializable
 
-              property id : Int64
+              property id : UInt64
               property title : String
               property status : Status = Status::Draft
               property role : Role = Role::Viewer
@@ -678,12 +705,12 @@ class AgentCrystal < Formula
               property collection_of_metadata : Hash(String, String) = {} of String => String
               property created_at : Timestamp = Timestamp.new({{ idx + 1_i64 }})
               property weight : Float64 = {{ idx + 1 }}.5
-              property score : Int32 = {{ idx * 7 }}
+              property score : UInt16 = {{ idx * 7 }}_u16
 
-              def initialize(@id : Int64, @title : String)
+              def initialize(@id : UInt64, @title : String)
               end
 
-              def entity_id : Int64
+              def entity_id : UInt64
                 @id
               end
 
@@ -721,14 +748,15 @@ class AgentCrystal < Formula
           Topic, UsageRecord, UserRecord, Variant, Webhook
         )
 
+        # Keeps the latest record for each entity ID.
         class Repository(T)
-          @collection_of_items = Hash(Int64, T).new
+          @collection_of_items = Hash(UInt64, T).new
 
           def store_entity(entity_record : T) : T
             @collection_of_items[entity_record.entity_id] = entity_record
           end
 
-          def find_entity_by_id(id : Int64) : T?
+          def find_entity_by_id(id : UInt64) : T?
             @collection_of_items[id]?
           end
 
@@ -740,8 +768,9 @@ class AgentCrystal < Formula
             list_of_matches
           end
 
-          def count : Int32
-            @collection_of_items.size
+          # The number of distinct entity IDs stored.
+          def count : UInt32
+            @collection_of_items.size.to_u32
           end
 
           def list_of_summaries : Array(String)
@@ -749,6 +778,8 @@ class AgentCrystal < Formula
           end
         end
 
+        # Runs the first route, in registration order, whose method and pattern match a request.
+        # The training router holds a fixed set of 54 routes, so a linear scan is enough.
         class Router
           alias Handler = Proc(HTTP::Server::Context, Hash(String, String), Nil)
 
@@ -779,7 +810,7 @@ class AgentCrystal < Formula
         macro register_crud_routes(router, *names)
           {% for name, idx in names %}
             {{ router }}.register_route("GET", /\A\/v1\/{{ name.id.downcase }}\/(?<id>\d+)\z/) do |context, params|
-              if id = params["id"].to_i64?
+              if id = params["id"].to_u64?
                 entity_record = {{ name.id }}.new(id, "{{ name.id.downcase }}-#{params["id"]}")
                 context.response.content_type = "application/json"
                 context.response.print(entity_record.to_json)
@@ -788,7 +819,7 @@ class AgentCrystal < Formula
               end
             end
             {{ router }}.register_route("POST", /\A\/v1\/{{ name.id.downcase }}\/(?<slug>[a-z0-9-]+)\z/) do |context, params|
-              entity_record = {{ name.id }}.new({{ idx + 100_i64 }}, params["slug"])
+              entity_record = {{ name.id }}.new({{ idx + 100 }}_u64, params["slug"])
               context.response.content_type = "application/x-yaml"
               context.response.print(entity_record.to_yaml)
             end
@@ -806,7 +837,8 @@ class AgentCrystal < Formula
           end
         end
 
-        def self.run_pipeline(seed : Int64) : String
+        # Runs one training pass and returns its summary line.
+        def self.run_pipeline(seed : UInt64) : String
           list_of_entities = build_entities_from_seed(seed)
 
           account_repo = Repository(Account).new
@@ -867,13 +899,13 @@ class AgentCrystal < Formula
 
       {% unless flag?(:workload_spec) %}
         verbose = false
-        seed = 42_i64
-        seed_error = "Seed must be an integer from #{Int64::MIN} through #{PgoWorkload::MAX_SEED}."
+        seed = 42_u64
+        seed_error = "Seed must be an integer from 0 through #{PgoWorkload::MAX_SEED}."
         OptionParser.parse do |parser|
           parser.on("-v", "--verbose", "Print verbose summary") { verbose = true }
           parser.missing_option { abort(seed_error, 2) }
           parser.on("-s SEED", "--seed=SEED", "Seed value") do |value|
-            parsed_seed = value.to_i64?
+            parsed_seed = value.to_u64?
             abort(seed_error, 2) unless parsed_seed && parsed_seed <= PgoWorkload::MAX_SEED
             seed = parsed_seed
           end

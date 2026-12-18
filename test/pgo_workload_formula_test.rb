@@ -98,4 +98,116 @@ class PgoWorkloadFormulaTest < Minitest::Test
       assert_match(/PGO workload sha256 is/, error.message)
     end
   end
+  def formula_method_source(name)
+    FORMULA_PATH.read.match(/^  def #{name}\b.*?\n^  end\n/m)[0]
+  end
+
+  # A host whose constants stand in for Homebrew's OS, Hardware, MacOS and ENV.
+  def formula_host(*method_names, mac:, arm:, bottle: true, make_jobs: 2)
+    sources = method_names.map { |name| formula_method_source(name) }
+    host = Class.new do
+      attr_reader :calls
+
+      def initialize(bottle)
+        @bottle = bottle
+        @calls = []
+      end
+
+      def build
+        bottle = @bottle
+        Object.new.tap { |spec| spec.define_singleton_method(:bottle?) { bottle } }
+      end
+
+      def odie(message)
+        raise ArgumentError, message
+      end
+
+      def resource(name)
+        calls << [:resource, name]
+        Class.new { def stage; yield; end }.new
+      end
+
+      def with_env(env)
+        calls << [:env, env]
+        yield
+      end
+
+      def system(*command)
+        calls << command
+      end
+    end
+    host.const_set(:OS, Module.new.tap { |os| os.define_singleton_method(:mac?) { mac } })
+    cpu = Module.new.tap { |m| m.define_singleton_method(:arm?) { arm } }
+    host.const_set(:Hardware, Module.new.tap { |hardware| hardware.const_set(:CPU, cpu) })
+    host.const_set(:MacOS, Module.new.tap { |m| m.define_singleton_method(:sdk_path) { mac ? Pathname.new("/sdk") : nil } })
+    host.const_set(:ENV, Object.new.tap { |env| env.define_singleton_method(:make_jobs) { make_jobs } })
+    host.const_set(:ErrorDuringExecution, Class.new(RuntimeError))
+    sources.each { |source| host.class_eval(source) }
+    host.new(bottle)
+  end
+
+  def test_llvm_target_flags_name_each_bottle_floor_and_none_for_a_local_build
+    {
+      [true, true]   => ["-mcpu=apple-m1"],
+      [true, false]  => ["-march=x86-64"],
+      [false, true]  => ["-mcpu=generic"],
+      [false, false] => ["-march=x86-64"],
+    }.each do |(mac, arm), expected|
+      host = formula_host(:baseline_cpu, :llvm_target_flags, mac: mac, arm: arm)
+      assert_equal expected, host.llvm_target_flags, "mac=#{mac} arm=#{arm}"
+      assert_empty formula_host(:baseline_cpu, :llvm_target_flags, mac: mac, arm: arm, bottle: false).llvm_target_flags
+    end
+  end
+
+  def test_build_collector_with_llvm_keeps_each_flag_one_argument_and_runs_ctest_only_when_asked
+    llvm = Struct.new(:opt_bin).new(Pathname.new("/llvm/bin"))
+    flags = ["-O3", "-fprofile-use=/tmp/a b/crystal.profdata", %(-DQUOTE="x"), "-DPATH=C:\\gc", "-w"]
+    expected = %(-O3 "-fprofile-use=/tmp/a b/crystal.profdata" "-DQUOTE=\\"x\\"" "-DPATH=C:\\\\gc" -w)
+
+    host = formula_host(:build_collector_with_llvm, mac: true, arm: true)
+    host.build_collector_with_llvm(llvm, 16_384, Pathname.new("/out"), cflags_release: flags, run_tests: true)
+    configure = host.calls.find { |call| call[0, 2] == ["cmake", "-S"] }
+    assert_includes configure, "-DCMAKE_C_FLAGS_RELEASE=#{expected}"
+    assert_includes configure, "-DCMAKE_CXX_FLAGS_RELEASE=#{expected}"
+    assert_includes configure, "-Dbuild_tests=ON"
+    assert_includes configure, "-DCMAKE_C_FLAGS=-DHBLKSIZE=16384"
+    assert_includes configure, "-DCMAKE_OSX_SYSROOT=/sdk"
+    assert_includes host.calls, [:env, { CC: "/llvm/bin/clang", CXX: "/llvm/bin/clang++" }]
+    commands = host.calls.grep(Array).reject { |call| call.first.is_a?(Symbol) }.map(&:first)
+    assert_equal %w[cmake cmake ctest cmake], commands
+    ctest = host.calls.find { |call| call.first == "ctest" }
+    assert_equal ["ctest", "--test-dir", "build", "--parallel", "2", "--output-on-failure", "--no-tests=error"], ctest
+
+    host = formula_host(:build_collector_with_llvm, mac: false, arm: false)
+    host.build_collector_with_llvm(llvm, 4_096, Pathname.new("/out"), cflags_release: ["-O3", "-w"])
+    configure = host.calls.find { |call| call[0, 2] == ["cmake", "-S"] }
+    assert_includes configure, "-DCMAKE_C_FLAGS_RELEASE=-O3 -w"
+    assert_includes configure, "-Dbuild_tests=OFF"
+    refute(configure.any? { |arg| arg.include?("HBLKSIZE") || arg.include?("SYSROOT") })
+    refute(host.calls.any? { |call| call.first == "ctest" })
+  end
+
+  def test_run_parallel_commands_runs_every_command_and_reports_every_failure
+    host = formula_host(:run_parallel_commands, mac: true, arm: true, make_jobs: 0)
+    host.run_parallel_commands([])
+    assert_empty host.calls
+
+    host.run_parallel_commands([["a"], ["b"], ["c"]])
+    assert_equal [["a"], ["b"], ["c"]], host.calls.sort
+
+    host = formula_host(:run_parallel_commands, mac: true, arm: true, make_jobs: 2)
+    failed = host.class.const_get(:ErrorDuringExecution)
+    host.define_singleton_method(:system) do |*command|
+      calls << command
+      raise failed, "exit 1" if command == ["fails"]
+      raise Errno::ENOENT, "missing-tool" if command == ["missing-tool"]
+    end
+    error = assert_raises(ArgumentError) do
+      host.run_parallel_commands([["fails"], ["ok-1"], ["missing-tool"], ["ok-2"], ["ok-3"]])
+    end
+    assert_equal [["fails"], ["missing-tool"], ["ok-1"], ["ok-2"], ["ok-3"]], host.calls.sort
+    assert_match(/\Aparallel compile failed:\n/, error.message)
+    assert_includes error.message, "fails: exit 1"
+    assert_includes error.message, "missing-tool: No such file or directory - missing-tool"
+  end
 end
