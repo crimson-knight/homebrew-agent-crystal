@@ -1,9 +1,9 @@
 class AgentCrystal < Formula
   desc "AgentC-enhanced Crystal compiler with incremental compilation and WASM support"
   homepage "https://github.com/crimson-knight/crystal/tree/incremental-compilation"
-  url "https://github.com/crimson-knight/crystal/archive/refs/tags/v1.22.3-incremental-11.tar.gz"
-  version "1.22.3-incremental-11"
-  sha256 "a049746f1a07d3fb70cdb43607953ac64f2803dfb3a6b65d86054b338dc8a4f1"
+  url "https://github.com/crimson-knight/crystal/archive/refs/tags/v1.22.3-incremental-12.tar.gz"
+  version "1.22.3-incremental-12"
+  sha256 "8602e130e028cb84e7a1868f302bc14238751708eaa83e13b2d4a2bae0b78f17"
   license "Apache-2.0"
 
   # Install `stable`: it is the tagged release tarball verified by the sha256 above.
@@ -14,14 +14,6 @@ class AgentCrystal < Formula
   livecheck do
     url "https://github.com/crimson-knight/crystal/releases"
     regex(/^v?(\d+(?:\.\d+)+(?:-[A-Za-z0-9.-]+)?)$/i)
-  end
-
-  bottle do
-    root_url "https://github.com/crimson-knight/homebrew-agent-crystal/releases/download/agent-crystal-1.22.3-incremental-11"
-    rebuild 1
-    sha256 cellar: :any, arm64_tahoe:  "30c244bcc204af3e43068be3c6cfc595cc72a64733de3045362ba5c145b36ad7"
-    sha256 cellar: :any, arm64_linux:  "94ee2293ac352f0857c91df56074933941ba36dc10e4ddda4dd0451c6e049534"
-    sha256 cellar: :any, x86_64_linux: "9dd9c049ff5fc2016bf9c6d7c37a3ac673117fba5a0753e931402856232bc6bf"
   end
 
   depends_on "cmake" => :build
