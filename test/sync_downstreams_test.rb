@@ -290,10 +290,18 @@ class SyncDownstreamsTest < Minitest::Test
   end
 
   def test_a_workflow_that_no_pull_request_runs_is_not_promised_a_result
-    assert DownstreamSync.runs_on_pull_requests?("name: CI\non:\n  push:\n  pull_request:\n    branches: [main]\n")
-    assert DownstreamSync.runs_on_pull_requests?("on: [push, pull_request]\n")
-    refute DownstreamSync.runs_on_pull_requests?("on:\n  workflow_dispatch:\n  workflow_call:\n# pull_request is not listed\n")
-    assert DownstreamSync.runs_on_pull_requests?("{\"compiler\": \"1.22.3\"}"), "a file that is no workflow waits for a person"
+    [
+      "name: CI\non:\n  push:\n  pull_request:\n    branches: [main]\n", "on: [push, pull_request]\n",
+      "on: [push,\n     pull_request]\n", "on:\n  - push\n  - pull_request\n", "on: pull_request\n",
+      "\"on\":\n  \"pull_request\":\n", "on:\n  pull_request_target:\n"
+    ].each { |text| assert DownstreamSync.runs_on_pull_requests?(text), text }
+    [
+      "on:\n  workflow_dispatch:\n  workflow_call:\n# pull_request: is not listed\n", "on: push\n", "on:\n  - push\n",
+      "on:\n  workflow_dispatch:\n    inputs:\n      pull_request:\n        type: string\n"
+    ].each { |text| refute DownstreamSync.runs_on_pull_requests?(text), text }
+    ["{\"compiler\": \"1.22.3\"}", "COMPILER=1.22.3\n", "a: [b\n", ""].each do |text|
+      assert DownstreamSync.runs_on_pull_requests?(text), "waits for a person: #{text}"
+    end
   end
 
   def test_only_a_repository_with_rebuilt_formulae_reverts_its_bottles_first

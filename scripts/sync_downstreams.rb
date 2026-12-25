@@ -30,6 +30,7 @@ require "fileutils"
 require "json"
 require "open3"
 require "rbconfig"
+require "yaml"
 
 module DownstreamSync
   ROOT = File.expand_path("..", __dir__)
@@ -458,9 +459,17 @@ module DownstreamSync
   # Whether CI on a pull request runs this workflow. Text that is no workflow counts as covered:
   # its place then waits for a person instead of claiming that nothing can prove it.
   def runs_on_pull_requests?(workflow_text)
-    return true unless workflow_text.match?(/^on:/)
+    workflow = YAML.safe_load(workflow_text)
+    return true unless workflow.is_a?(Hash)
 
-    workflow_text.match?(/^\s+pull_request:/) || workflow_text.match?(/^on:.*\bpull_request\b/)
+    # YAML 1.1 reads the bare key `on` as true.
+    triggers = workflow.fetch(true) { workflow["on"] }
+    return true if triggers.nil?
+
+    list_of_events = triggers.is_a?(Hash) ? triggers.keys : Array(triggers)
+    list_of_events.any? { |event| %w[pull_request pull_request_target].include?(event) }
+  rescue Psych::Exception
+    true
   end
 
   # One row of the "Affected places" block. A workflow that no pull request runs has no result
