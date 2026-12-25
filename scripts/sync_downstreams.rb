@@ -49,6 +49,8 @@ module DownstreamSync
   REPORTED_PINS_PER_FILE = 5
   # A tap's bottles workflow pushes its bottle blocks here; they reach main by pull request.
   BOTTLES_BRANCH = "automation/bottles"
+  # amber_cli's vision gate pins this tap's commit.
+  AMBER_CLI_TAP = "amberframework/homebrew-amber_cli"
   LIST_OF_MODES = %w[plan check sync bottles].freeze
 
   class SyncRefused < StandardError; end
@@ -453,14 +455,31 @@ module DownstreamSync
     !run_command("git", "ls-remote", "--heads", "https://github.com/#{repository}.git", branch).strip.empty?
   end
 
-  # The description of a sync pull request, under the headings of the taps' template. CI has
-  # yet to run when it is written, so each place says "pending" until a person fills it in.
+  # Whether CI on a pull request runs this workflow. Text that is no workflow counts as covered:
+  # its place then waits for a person instead of claiming that nothing can prove it.
+  def runs_on_pull_requests?(workflow_text)
+    return true unless workflow_text.match?(/^on:/)
+
+    workflow_text.match?(/^\s+pull_request:/) || workflow_text.match?(/^on:.*\bpull_request\b/)
+  end
+
+  # One row of the "Affected places" block. A workflow that no pull request runs has no result
+  # to wait for, so its row says why instead of asking for a pass.
+  def place_for(change)
+    outcome = if change.proving_workflow
+      "#{change.proving_workflow} :: pending: CI on this pull request"
+    else
+      "- :: unaffected: this workflow runs after the merge, never on a pull request"
+    end
+    "#{change.file}:#{change.line_number} :: #{change.summary} :: #{outcome}"
+  end
+
+  # The description of a sync pull request, under the headings of homebrew-amber_cli's template.
+  # CI has yet to run when it is written, so each place says "pending" until a person fills it in.
   def sync_pull_request_body(downstream, current_release, list_of_changes)
     branch = downstream.fetch("branch")
     workflow = downstream["bottles_workflow"]
-    list_of_places = list_of_changes.map do |change|
-      "#{change.file}:#{change.line_number} :: #{change.summary} :: #{change.proving_workflow} :: pending: CI on this pull request"
-    end
+    list_of_places = list_of_changes.map { |change| place_for(change) }
     list_of_summaries = list_of_changes.map { |change| "- `#{change.file}:#{change.line_number}`: #{change.summary}" }
     if list_of_changes.empty?
       list_of_summaries = ["- An earlier sync run pushed this branch. List its changes here from the diff."]
@@ -471,8 +490,11 @@ module DownstreamSync
     else
       "Nothing is published from this repository after the merge."
     end
-    formula_behavior = if downstream.fetch("list_of_formulae_to_rebuild", []).any?
-      "`yes`, until the bottle pull request merges: installs build from source"
+    rebuilds_formulae = downstream.fetch("list_of_formulae_to_rebuild", []).any?
+    formula_behavior = rebuilds_formulae ? "`yes`, until the bottle pull request merges: installs build from source" : "`no`"
+    rollback_plan = rebuilds_formulae ? "revert the bottle pull request first if it has merged, then this one" : "revert this pull request"
+    amber_cli_coordination = if downstream["repository"] == AMBER_CLI_TAP
+      "`yes`: once the rebuilt bottles are on `#{branch}`, `AMBER_CLI_TAP_COMMIT` in its vision-gate.yml moves to that commit"
     else
       "`no`"
     end
@@ -505,17 +527,17 @@ module DownstreamSync
 
       - Formula behavior changed: #{formula_behavior}
       - Release SOP updated: `not needed`
-      - Coordination needed with `amberframework/amber_cli`: `no`
+      - Coordination needed with `amberframework/amber_cli`: #{amber_cli_coordination}
 
       ## Verification
 
-      - CI on this pull request builds with the new compiler. Before the review, set each place above to `pass` or name what failed.
+      - CI on this pull request builds with the new compiler. Before the review, set each pending place above to `pass` or name what failed.
       - #{after_the_merge}
 
       ## Risks And Rollback
 
       - Risk level: low. Only the compiler pins and the formula revisions change.
-      - Rollback plan: revert this pull request.
+      - Rollback plan: #{rollback_plan}.
     BODY
   end
 
@@ -551,9 +573,10 @@ module DownstreamSync
       next if list_of_stale_pins.empty?
 
       File.write(path, rewrite_pins(text, list_of_rules))
+      proving_workflow = file if runs_on_pull_requests?(text)
       list_of_stale_pins.each do |pin|
         list_of_changes << SyncChange.new(file: pin.file, line_number: pin.line_number,
-          summary: "#{pin.old_token} -> #{pin.new_token}", proving_workflow: file)
+          summary: "#{pin.old_token} -> #{pin.new_token}", proving_workflow: proving_workflow)
       end
     end
     downstream.fetch("list_of_formulae_to_rebuild", []).each do |file|
@@ -578,10 +601,22 @@ module DownstreamSync
     list_of_changes.each { |change| puts "          #{change.file}:#{change.line_number} #{change.summary}" }
   end
 
-  def bottles_run_in_flight?(repository, workflow, branch)
-    list_of_runs = JSON.parse(run_command("gh", "run", "list", "-R", repository, "--workflow", workflow, "--branch", branch,
-      "--event", "workflow_dispatch", "--limit", "5", "--json", "status"))
-    list_of_runs.any? { |run| %w[queued in_progress waiting pending requested].include?(run.fetch("status")) }
+  # The latest bottles runs someone started, newest first.
+  def list_of_bottles_runs(repository, workflow, branch)
+    JSON.parse(run_command("gh", "run", "list", "-R", repository, "--workflow", workflow, "--branch", branch,
+      "--event", "workflow_dispatch", "--limit", "5", "--json", "status,conclusion,url"))
+  end
+
+  # The bottles branch is pushed before verify-bottles.yml installs from it, so its bottles are
+  # ready to merge only when the whole run succeeded.
+  def report_waiting_bottles(repository, workflow, branch, newest_run)
+    if newest_run && newest_run["conclusion"] == "success"
+      puts "MERGE   #{repository}: the bottles are published and verified; merge #{BOTTLES_BRANCH} into #{branch} by pull request"
+    else
+      ending = newest_run ? "ended as #{newest_run["conclusion"]} (#{newest_run["url"]})" : "is not in the list of runs"
+      puts "CHECK   #{repository}: #{BOTTLES_BRANCH} holds bottles, and the last #{workflow} run #{ending}; " \
+           "merge them only after verify-bottles.yml passes on that branch's commit"
+    end
   end
 
   def start_bottles(list_of_downstreams, current_release)
@@ -594,13 +629,18 @@ module DownstreamSync
       list_of_formula_texts = downstream.fetch("list_of_formulae_to_rebuild").map { |file| read_remote_file(repository, file, branch) }
       if list_of_formula_texts.any? { |text| !formula_names_compiler?(text, current_release) }
         puts "WAIT    #{repository}: its sync pull request has not merged"
+        next
       elsif list_of_formula_texts.all? { |text| formula_has_bottles?(text) }
         puts "OK      #{repository}: bottles published"
-      elsif bottles_run_in_flight?(repository, workflow, branch)
+        next
+      end
+
+      list_of_runs = list_of_bottles_runs(repository, workflow, branch)
+      if list_of_runs.any? { |run| run.fetch("status") != "completed" }
         puts "RUNNING #{repository}: #{workflow} is already running on #{branch}"
       elsif remote_branch_exists?(repository, BOTTLES_BRANCH) &&
             bottles_wait_for_their_merge?(list_of_formula_texts, downstream.fetch("list_of_formulae_to_rebuild").map { |file| read_remote_file(repository, file, BOTTLES_BRANCH) })
-        puts "MERGE   #{repository}: the bottles are published; merge #{BOTTLES_BRANCH} into #{branch} by pull request"
+        report_waiting_bottles(repository, workflow, branch, list_of_runs.first)
       else
         run_command("gh", "workflow", "run", workflow, "-R", repository, "--ref", branch)
         puts "STARTED #{repository}: #{workflow} on #{branch}"
