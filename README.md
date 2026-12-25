@@ -223,10 +223,14 @@ when this formula moves. In order:
    with the compiler (amber_cli, minecart, engram), so Homebrew rebuilds it and
    its users upgrade to it. A new `revision` of the same compiler version counts
    as a new release here: a formula is current only when its comment names the
-   package version (`1.22.3-incremental-8_2`) and the bottles commit. Review and merge each pull request like any other.
+   package version (`1.22.3-incremental-8_2`) and the bottles commit. Its
+   description marks each changed place `pending`: set each to its CI result, then
+   review and merge the pull request like any other.
 5. Once those pull requests merge, publish the rebuilt bottles in each tap with
    `ruby scripts/sync_downstreams.rb bottles`, and wait for each tap's
-   verify-bottles.yml to pass.
+   verify-bottles.yml to pass. The workflow pushes the bottle blocks to the
+   tap's `automation/bottles` branch; merge that branch by pull request. Until it
+   merges, `bottles` prints `MERGE` for the tap and starts nothing.
 6. Do the `by_hand` repositories, each as its `how_to_sync` says, in this order:
    amber, amber_cli (its compiler pins; its AMBER_CLI_TAP_COMMIT after step 5),
    deck_designer, the premium template and Drafting Room first; agentc-mdm

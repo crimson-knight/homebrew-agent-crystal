@@ -10,7 +10,8 @@
         ".github/workflows/bottles.yml",
         ".github/workflows/verify-bottles.yml",
         ".github/workflows/validate-install.yml",
-        ".github/workflows/minecart-linkage.yml"
+        ".github/workflows/minecart-linkage.yml",
+        ".github/workflows/linux-source-build.yml"
       ],
       "list_of_formulae_to_rebuild": [
         "Formula/minecart.rb",

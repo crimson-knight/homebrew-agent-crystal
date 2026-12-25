@@ -47,6 +47,8 @@ module DownstreamSync
   KEEP_MARKER = "sync-downstreams: keep"
   LIST_OF_SHORT_COMMIT_LENGTHS = [12, 7].freeze
   REPORTED_PINS_PER_FILE = 5
+  # A tap's bottles workflow pushes its bottle blocks here; they reach main by pull request.
+  BOTTLES_BRANCH = "automation/bottles"
   LIST_OF_MODES = %w[plan check sync bottles].freeze
 
   class SyncRefused < StandardError; end
@@ -73,6 +75,9 @@ module DownstreamSync
 
   # A pin that names an earlier release.
   StalePin = Struct.new(:file, :line_number, :old_token, :new_token, keyword_init: true)
+
+  # One edit of a sync pull request. The workflow that exercises the changed line proves it.
+  SyncChange = Struct.new(:file, :line_number, :summary, :proving_workflow, keyword_init: true)
 
   module_function
 
@@ -275,6 +280,10 @@ module DownstreamSync
     sha256_index
   end
 
+  def revision_line_number(formula_text)
+    formula_text.lines.index { |line| line.match?(/^  revision \d+$/) } + 1
+  end
+
   def require_valid_ruby(text)
     output, status = Open3.capture2e(RbConfig.ruby, "-c", stdin_data: text)
     raise SyncRefused, "the rewritten formula does not parse:\n#{output}" unless status.success?
@@ -318,6 +327,18 @@ module DownstreamSync
 
   def formula_is_rebuilt_and_bottled?(text, current_release)
     formula_names_compiler?(text, current_release) && formula_has_bottles?(text)
+  end
+
+  # The tap's bottles branch carries the bottles of exactly these formulae: apart from the
+  # bottle blocks, its texts are the ones on main. Starting the workflow again would replace
+  # published files that the branch already pins.
+  def bottles_wait_for_their_merge?(list_of_main_texts, list_of_branch_texts)
+    return false unless list_of_main_texts.size == list_of_branch_texts.size
+
+    list_of_main_texts.zip(list_of_branch_texts).all? do |main_text, branch_text|
+      formula_has_bottles?(branch_text) &&
+        main_text.sub(BOTTLE_BLOCK_PATTERN, "") == branch_text.sub(BOTTLE_BLOCK_PATTERN, "")
+    end
   end
 
   def read_manifest
@@ -432,6 +453,72 @@ module DownstreamSync
     !run_command("git", "ls-remote", "--heads", "https://github.com/#{repository}.git", branch).strip.empty?
   end
 
+  # The description of a sync pull request, under the headings of the taps' template. CI has
+  # yet to run when it is written, so each place says "pending" until a person fills it in.
+  def sync_pull_request_body(downstream, current_release, list_of_changes)
+    branch = downstream.fetch("branch")
+    workflow = downstream["bottles_workflow"]
+    list_of_places = list_of_changes.map do |change|
+      "#{change.file}:#{change.line_number} :: #{change.summary} :: #{change.proving_workflow} :: pending: CI on this pull request"
+    end
+    list_of_summaries = list_of_changes.map { |change| "- `#{change.file}:#{change.line_number}`: #{change.summary}" }
+    if list_of_changes.empty?
+      list_of_summaries = ["- An earlier sync run pushed this branch. List its changes here from the diff."]
+      list_of_places = ["PLACE :: list each changed line of the diff :: - :: pending: CI on this pull request"]
+    end
+    after_the_merge = if workflow
+      "After the merge, `ruby scripts/sync_downstreams.rb bottles` starts `#{workflow}` once on `#{branch}`. It publishes the bottles and pushes their pins to `#{BOTTLES_BRANCH}`, which merges by its own pull request."
+    else
+      "Nothing is published from this repository after the merge."
+    end
+    formula_behavior = if downstream.fetch("list_of_formulae_to_rebuild", []).any?
+      "`yes`, until the bottle pull request merges: installs build from source"
+    else
+      "`no`"
+    end
+    <<~BODY
+      ## Why
+
+      - agent-crystal #{current_release.package_version} is released, and this repository still names an earlier compiler.
+      - Compiler commit `#{current_release.source_commit}`, source archive sha256 `#{current_release.archive_sha256}`, bottles at crimson-knight/homebrew-agent-crystal `#{current_release.bottles_commit}`.
+
+      ## What Changed
+
+      #{list_of_summaries.join("\n")}
+
+      Written by `ruby scripts/sync_downstreams.rb sync` in crimson-knight/homebrew-agent-crystal (downstreams.json).
+
+      ## Affected places
+
+      ```places
+      found by: ruby scripts/sync_downstreams.rb plan (every earlier version, commit and sha256 in the listed pin files)
+      #{list_of_places.join("\n")}
+      ```
+
+      ## Decision Record
+
+      - ADR updated: `none`
+      - Alternatives considered: staying on the earlier compiler until this repository's next release.
+      - Why they were not chosen: CI would then test a compiler that the tap no longer installs.
+
+      ## Release Impact
+
+      - Formula behavior changed: #{formula_behavior}
+      - Release SOP updated: `not needed`
+      - Coordination needed with `amberframework/amber_cli`: `no`
+
+      ## Verification
+
+      - CI on this pull request builds with the new compiler. Before the review, set each place above to `pass` or name what failed.
+      - #{after_the_merge}
+
+      ## Risks And Rollback
+
+      - Risk level: low. Only the compiler pins and the formula revisions change.
+      - Rollback plan: revert this pull request.
+    BODY
+  end
+
   def open_sync_pull_request(downstream, current_release, list_of_rules, work_directory)
     repository = downstream.fetch("repository")
     branch = sync_branch_name(current_release)
@@ -447,7 +534,7 @@ module DownstreamSync
       end
 
       url = run_command("gh", "pr", "create", "-R", repository, "--base", downstream.fetch("branch"), "--head", branch,
-        "--title", title, "--body", "Moves this repository to crimson-knight/crystal v#{current_release.version}, agent-crystal #{current_release.package_version} (branch pushed by an earlier sync run).").strip
+        "--title", title, "--body", sync_pull_request_body(downstream, current_release, [])).strip
       return puts("PR      #{repository}: #{url} (from the branch an earlier run pushed)")
     end
 
@@ -464,32 +551,31 @@ module DownstreamSync
       next if list_of_stale_pins.empty?
 
       File.write(path, rewrite_pins(text, list_of_rules))
-      list_of_stale_pins.each { |pin| list_of_changes << "#{pin.file}:#{pin.line_number} #{pin.old_token} -> #{pin.new_token}" }
+      list_of_stale_pins.each do |pin|
+        list_of_changes << SyncChange.new(file: pin.file, line_number: pin.line_number,
+          summary: "#{pin.old_token} -> #{pin.new_token}", proving_workflow: file)
+      end
     end
     downstream.fetch("list_of_formulae_to_rebuild", []).each do |file|
       path = File.join(clone_directory, file)
       text = File.read(path)
       next if formula_names_compiler?(text, current_release)
 
-      File.write(path, rebuild_formula_text(text, current_release))
-      list_of_changes << "#{file}: revision raised, bottle block removed, built with agent-crystal #{current_release.package_version}"
+      rebuilt = rebuild_formula_text(text, current_release)
+      File.write(path, rebuilt)
+      list_of_changes << SyncChange.new(file: file, line_number: revision_line_number(rebuilt),
+        summary: "revision raised, bottle block removed, built with agent-crystal #{current_release.package_version}",
+        proving_workflow: ".github/workflows/#{downstream.fetch("bottles_workflow")}")
     end
     return puts("OK      #{repository}: nothing to change") if list_of_changes.empty?
 
-    after_merge_note = downstream["bottles_workflow"] ? " After this merges, `ruby scripts/sync_downstreams.rb bottles` starts #{downstream["bottles_workflow"]} on #{downstream.fetch("branch")}, which publishes the rebuilt bottles." : ""
-    body = <<~BODY
-      Moves this repository to crimson-knight/crystal v#{current_release.version}, agent-crystal #{current_release.package_version}: compiler commit #{current_release.source_commit}, source archive sha256 #{current_release.archive_sha256}, bottles at crimson-knight/homebrew-agent-crystal #{current_release.bottles_commit}.
-
-      #{list_of_changes.map { |change| "- #{change}" }.join("\n")}
-
-      Opened by `ruby scripts/sync_downstreams.rb sync` in crimson-knight/homebrew-agent-crystal (downstreams.json).#{after_merge_note}
-    BODY
+    body = sync_pull_request_body(downstream, current_release, list_of_changes)
     run_command("git", "commit", "--quiet", "-am", title, chdir: clone_directory)
     run_command("git", "push", "--quiet", "-u", "origin", branch, chdir: clone_directory)
     url = run_command("gh", "pr", "create", "-R", repository, "--base", downstream.fetch("branch"), "--head", branch,
       "--title", title, "--body", body, chdir: clone_directory).strip
     puts "PR      #{repository}: #{url}"
-    list_of_changes.each { |change| puts "          #{change}" }
+    list_of_changes.each { |change| puts "          #{change.file}:#{change.line_number} #{change.summary}" }
   end
 
   def bottles_run_in_flight?(repository, workflow, branch)
@@ -512,6 +598,9 @@ module DownstreamSync
         puts "OK      #{repository}: bottles published"
       elsif bottles_run_in_flight?(repository, workflow, branch)
         puts "RUNNING #{repository}: #{workflow} is already running on #{branch}"
+      elsif remote_branch_exists?(repository, BOTTLES_BRANCH) &&
+            bottles_wait_for_their_merge?(list_of_formula_texts, downstream.fetch("list_of_formulae_to_rebuild").map { |file| read_remote_file(repository, file, BOTTLES_BRANCH) })
+        puts "MERGE   #{repository}: the bottles are published; merge #{BOTTLES_BRANCH} into #{branch} by pull request"
       else
         run_command("gh", "workflow", "run", workflow, "-R", repository, "--ref", branch)
         puts "STARTED #{repository}: #{workflow} on #{branch}"

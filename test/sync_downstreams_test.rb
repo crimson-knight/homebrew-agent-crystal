@@ -241,6 +241,53 @@ class SyncDownstreamsTest < Minitest::Test
     assert_raises(DownstreamSync::SyncRefused) { DownstreamSync.rebuild_formula_text(broken, CURRENT_RELEASE) }
   end
 
+  TAP_DOWNSTREAM = {
+    "repository" => "example/homebrew-tap", "branch" => "main", "bottles_workflow" => "bottles.yml",
+    "list_of_formulae_to_rebuild" => ["Formula/amber_cli.rb"]
+  }.freeze
+
+  def sync_change
+    DownstreamSync::SyncChange.new(file: ".github/workflows/bottles.yml", line_number: 33, summary: "old -> new",
+      proving_workflow: ".github/workflows/bottles.yml")
+  end
+
+  def test_the_description_has_every_heading_and_one_pending_place_per_change
+    body = DownstreamSync.sync_pull_request_body(TAP_DOWNSTREAM, CURRENT_RELEASE, [sync_change])
+    assert_equal ["Why", "What Changed", "Affected places", "Decision Record", "Release Impact", "Verification", "Risks And Rollback"],
+      body.scan(/^## (.+)$/).flatten
+    assert_includes body, ".github/workflows/bottles.yml:33 :: old -> new :: .github/workflows/bottles.yml :: pending: CI on this pull request\n```\n"
+    assert_includes body, "pushes their pins to `automation/bottles`"
+    assert_includes body, "Formula behavior changed: `yes`"
+  end
+
+  def test_the_description_of_a_repository_without_bottles_promises_none
+    body = DownstreamSync.sync_pull_request_body({ "branch" => "main" }, CURRENT_RELEASE, [sync_change])
+    assert_includes body, "Formula behavior changed: `no`"
+    refute_includes body, "automation/bottles"
+  end
+
+  def test_a_branch_from_an_earlier_run_asks_for_its_places
+    body = DownstreamSync.sync_pull_request_body(TAP_DOWNSTREAM, CURRENT_RELEASE, [])
+    assert_includes body, "List its changes here from the diff."
+    assert_includes body, "PLACE :: list each changed line of the diff :: - :: pending"
+  end
+
+  def test_the_revision_line_is_the_one_the_rebuild_wrote
+    rebuilt = DownstreamSync.rebuild_formula_text(FORMULA_TEXT, CURRENT_RELEASE)
+    assert_equal "  revision 1\n", rebuilt.lines[DownstreamSync.revision_line_number(rebuilt) - 1]
+  end
+
+  def test_published_bottles_wait_for_their_merge
+    main_text = DownstreamSync.rebuild_formula_text(FORMULA_TEXT, CURRENT_RELEASE)
+    bottle_block = FORMULA_TEXT[DownstreamSync::BOTTLE_BLOCK_PATTERN]
+    branch_text = main_text.sub("  # Built with", "#{bottle_block}  # Built with")
+    assert DownstreamSync.bottles_wait_for_their_merge?([main_text], [branch_text])
+    refute DownstreamSync.bottles_wait_for_their_merge?([main_text], [main_text]), "the branch has no bottles"
+    refute DownstreamSync.bottles_wait_for_their_merge?([main_text, main_text], [branch_text, main_text]), "one formula has none"
+    newer_main_text = main_text.sub("amber_cli-2.0.18", "amber_cli-2.0.19")
+    refute DownstreamSync.bottles_wait_for_their_merge?([newer_main_text], [branch_text]), "main moved past the branch"
+  end
+
   def test_the_manifest_lists_pin_files_for_every_downstream
     list_of_downstreams = JSON.parse(File.read(DownstreamSync::MANIFEST_PATH)).fetch("list_of_downstreams")
     refute_empty list_of_downstreams
